@@ -1,60 +1,69 @@
 @import "tailwindcss";
 @config "../tailwind.config.ts";
 
-/* DJ Beatmatching App Design System - Dark, professional DJ aesthetic */
+/* Beatmatch Mastery — Hardware DJ Console Design System */
 
 @layer base {
 	:root {
-		--background: 210 11% 15%;
-		--foreground: 210 40% 98%;
+		/* Matte anodized graphite chassis */
+		--background: 220 12% 7%;
+		--foreground: 210 20% 94%;
 
-		--card: 210 15% 12%;
-		--card-foreground: 210 40% 98%;
+		/* Deck faceplate & recessed wells */
+		--card: 220 11% 10%;
+		--card-foreground: 210 20% 94%;
 
-		--popover: 210 15% 12%;
-		--popover-foreground: 210 40% 98%;
+		--popover: 220 12% 11%;
+		--popover-foreground: 210 20% 94%;
 
-		--primary: 268 83% 58%;
-		--primary-foreground: 210 40% 98%;
-		--primary-glow: 268 100% 70%;
+		/* Deck A / Primary: Studio Cue Amber */
+		--primary: 38 92% 54%;
+		--primary-foreground: 220 15% 8%;
+		--primary-glow: 38 100% 66%;
 
-		--secondary: 210 15% 18%;
-		--secondary-foreground: 210 40% 98%;
+		/* Machined secondary surface */
+		--secondary: 220 10% 15%;
+		--secondary-foreground: 210 18% 88%;
 
-		--muted: 210 15% 18%;
-		--muted-foreground: 215 16% 65%;
+		--muted: 220 10% 14%;
+		--muted-foreground: 218 11% 58%;
 
-		--accent: 189 100% 50%;
-		--accent-foreground: 210 15% 12%;
+		/* Deck B / Accent: Phosphor Ice Blue */
+		--accent: 199 89% 58%;
+		--accent-foreground: 220 15% 8%;
 
-		--destructive: 0 84% 60%;
+		/* Hardware signal red */
+		--destructive: 0 76% 56%;
 		--destructive-foreground: 210 40% 98%;
 
-		--success: 142 76% 36%;
-		--success-foreground: 210 40% 98%;
+		/* Hardware play LED emerald */
+		--success: 145 72% 44%;
+		--success-foreground: 220 15% 8%;
 
-		--border: 210 15% 20%;
-		--input: 210 15% 20%;
-		--ring: 268 83% 58%;
+		--border: 220 10% 18%;
+		--input: 220 10% 20%;
+		--ring: 38 92% 54%;
 
 		--radius: 0.5rem;
 
-		/* DJ-specific gradients and effects */
+		/* Subtle hardware surface gradients */
 		--gradient-primary: linear-gradient(
-			135deg,
-			hsl(var(--primary)),
-			hsl(var(--primary-glow))
+			180deg,
+			hsl(40 96% 58%),
+			hsl(35 90% 48%)
 		);
 		--gradient-deck: linear-gradient(
 			180deg,
-			hsl(var(--card)),
-			hsl(var(--secondary))
+			hsl(220 11% 11.5%),
+			hsl(220 12% 9%)
 		);
-		--shadow-deck: 0 8px 32px hsl(0 0% 0% / 0.5);
+		--shadow-deck:
+			0 1px 0 0 hsl(0 0% 100% / 0.05) inset, 0 16px 40px -12px
+			hsl(0 0% 0% / 0.75);
 
-		/* Beat visualization colors */
-		--beat-active: 268 83% 58%;
-		--beat-inactive: 210 15% 25%;
+		/* Step sequencer colors */
+		--beat-active: 38 92% 54%;
+		--beat-inactive: 220 10% 16%;
 	}
 }
 
@@ -69,6 +78,45 @@
 	}
 
 	body {
-		@apply bg-background text-foreground;
+		@apply bg-background text-foreground font-sans;
+		background-image: radial-gradient(
+			circle at 50% 0%,
+			hsl(220 14% 12%) 0%,
+			hsl(220 12% 7%) 65%
+		);
+		background-attachment: fixed;
 	}
+}
+
+@keyframes platter-spin {
+	from {
+		transform: rotate(0deg);
+	}
+	to {
+		transform: rotate(360deg);
+	}
+}
+
+.animate-platter {
+	animation: platter-spin 1.8s linear infinite;
+}
+
+.hardware-well {
+	background: hsl(220 14% 6.5%);
+	box-shadow:
+		inset 0 2px 6px hsl(0 0% 0% / 0.65),
+		0 1px 0 hsl(0 0% 100% / 0.04);
+}
+
+.hardware-panel {
+	background: var(--gradient-deck);
+	box-shadow: var(--shadow-deck);
+}
+
+.hardware-label {
+	font-size: 0.6875rem;
+	font-weight: 600;
+	letter-spacing: 0.12em;
+	text-transform: uppercase;
+	color: hsl(var(--muted-foreground));
 }

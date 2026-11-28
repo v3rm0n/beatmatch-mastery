@@ -1,4 +1,11 @@
-import { Clock, Music, RotateCcw, Target, Trophy } from "lucide-react";
+import {
+	CheckCircle2,
+	Ear,
+	Play,
+	RotateCcw,
+	Sliders,
+	Trophy,
+} from "lucide-react";
 import type React from "react";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -7,18 +14,11 @@ import {
 	useAudioEngine,
 } from "@/components/audio/AudioEngine";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
-import {
-	Select,
-	SelectContent,
-	SelectItem,
-	SelectTrigger,
-	SelectValue,
-} from "@/components/ui/select";
+import { Slider } from "@/components/ui/slider";
 import { useToast } from "@/hooks/use-toast";
 import { generateRandomTempo } from "@/lib/tempo";
+import { cn } from "@/lib/utils";
 import { DECK_IDS, type DeckId } from "@/types/deck";
 import { Deck } from "./Deck";
 import { Footer } from "./Footer";
@@ -53,6 +53,40 @@ const INITIAL_STATE: GameState = {
 	alignmentMs: null,
 	earTraining: true,
 	maxBpmVariation: 6,
+};
+
+const TEMPO_PRESETS = [
+	{ bpm: 120, label: "House" },
+	{ bpm: 128, label: "Techno" },
+	{ bpm: 140, label: "Breaks" },
+	{ bpm: 174, label: "DnB" },
+];
+
+const VARIATION_OPTIONS = [6, 8, 10, 12, 16, 20];
+
+const getScoreRating = (alignmentMs: number, tempoDiff: number) => {
+	if (alignmentMs <= 15 && tempoDiff <= 0.2) {
+		return {
+			label: "Locked In",
+			tone: "text-emerald-400 border-emerald-500/40 bg-emerald-500/10",
+		};
+	}
+	if (alignmentMs <= 35 && tempoDiff <= 0.5) {
+		return {
+			label: "Tight Match",
+			tone: "text-primary border-primary/40 bg-primary/10",
+		};
+	}
+	if (alignmentMs <= 75) {
+		return {
+			label: "Close",
+			tone: "text-accent border-accent/40 bg-accent/10",
+		};
+	}
+	return {
+		label: "Off Grid",
+		tone: "text-muted-foreground border-white/15 bg-white/[0.04]",
+	};
 };
 
 export const BeatmatchApp: React.FC = () => {
@@ -149,9 +183,9 @@ export const BeatmatchApp: React.FC = () => {
 		}
 
 		toast({
-			title: "Session started!",
+			title: "Session live",
 			description:
-				"Try to match the tempo of both decks by ear. Deck B's tempo is hidden.",
+				"Match Deck B's tempo and phase to Deck A by ear. Deck B's BPM is hidden.",
 		});
 	};
 
@@ -205,159 +239,183 @@ export const BeatmatchApp: React.FC = () => {
 		applyCrossfader(deckA.volume, deckB.volume, gameState.crossfaderPosition);
 	}, [deckA.volume, deckB.volume, gameState.crossfaderPosition]);
 
+	const scoreRating =
+		gameState.alignmentMs !== null
+			? getScoreRating(gameState.alignmentMs, tempoDifference)
+			: null;
+
 	return (
-		<div className="min-h-screen bg-background p-4">
-			<div className="max-w-7xl mx-auto space-y-6">
-				<div className="text-center space-y-2">
-					<h1 className="text-4xl font-bold bg-gradient-primary bg-clip-text text-transparent">
-						Beatmatch Trainer
-					</h1>
-					<p className="text-muted-foreground">
-						Practice beatmatching with on-screen controls or a MIDI controller
-					</p>
-				</div>
-
-				{/* Game Status */}
-				<Card className="p-4">
-					<div className="flex items-center justify-between gap-2">
-						<div className="flex items-center gap-1 sm:gap-4 min-w-0 flex-1">
-							<Badge
-								variant={
-									gameState.phase === "setup"
-										? "secondary"
-										: gameState.phase === "playing"
-											? "default"
-											: "outline"
-								}
-								className="shrink-0"
-							>
-								{gameState.phase === "setup"
-									? "Setup"
-									: gameState.phase === "playing"
-										? "Playing"
-										: "Finished"}
-							</Badge>
-
-							{gameState.selectedPattern && (
-								<div className="flex items-center gap-1 min-w-0 sm:flex">
-									<Music className="w-4 h-4 shrink-0" />
-									<span className="text-sm truncate">
-										{gameState.selectedPattern.name}
-									</span>
-								</div>
-							)}
-
-							<div className="flex items-center gap-1 shrink-0">
-								<Clock className="w-4 h-4" />
-								<span className="text-xs sm:text-sm whitespace-nowrap">{`${deckA.tempo}±${gameState.maxBpmVariation}`}</span>
-								<span className="text-xs sm:text-sm hidden sm:inline">BPM</span>
-							</div>
+		<div className="min-h-screen px-4 py-5 sm:px-6">
+			<div className="mx-auto flex max-w-6xl flex-col gap-5">
+				{/* Top Console Bar */}
+				<header className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] pb-4">
+					<div className="flex items-center gap-3">
+						<div className="flex h-9 w-9 items-center justify-center rounded-lg border border-primary/35 bg-primary/10 font-mono text-sm font-bold text-primary shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]">
+							BM
 						</div>
-
-						<div className="flex items-center shrink-0">
-							{gameState.phase === "setup" && (
-								<Button
-									onClick={startSession}
-									className="bg-gradient-primary text-sm sm:text-base px-3 sm:px-4"
-									size="sm"
+						<div>
+							<div className="flex items-center gap-2">
+								<h1 className="text-base font-bold tracking-tight text-foreground sm:text-lg">
+									Beatmatch Mastery
+								</h1>
+								<span
+									className={cn(
+										"rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider",
+										gameState.phase === "playing"
+											? "bg-success/15 text-emerald-300 ring-1 ring-success/35"
+											: gameState.phase === "finished"
+												? "bg-primary/15 text-primary ring-1 ring-primary/35"
+												: "bg-white/[0.06] text-muted-foreground",
+									)}
 								>
-									<Target className="w-4 h-4 sm:mr-2" />
-									<span className="hidden sm:inline">Start Session</span>
-									<span className="sm:hidden">Start</span>
-								</Button>
-							)}
-
-							{gameState.phase === "playing" && (
-								<Button
-									onClick={finishSession}
-									disabled={!decks.A.isPlaying || !decks.B.isPlaying}
-									variant="outline"
-									className="text-sm sm:text-base px-3 sm:px-4"
-									size="sm"
-								>
-									<Trophy className="w-4 h-4 sm:mr-2" />
-									<span className="hidden sm:inline">Finish & Score</span>
-									<span className="sm:hidden">Finish</span>
-								</Button>
-							)}
-
-							{gameState.phase === "finished" && (
-								<Button
-									onClick={resetSession}
-									variant="outline"
-									className="text-sm sm:text-base px-3 sm:px-4"
-									size="sm"
-								>
-									<RotateCcw className="w-4 h-4 sm:mr-2" />
-									<span className="hidden sm:inline">New Session</span>
-									<span className="sm:hidden">Reset</span>
-								</Button>
-							)}
+									{gameState.phase === "setup"
+										? "Ready"
+										: gameState.phase === "playing"
+											? "Live"
+											: "Scored"}
+								</span>
+							</div>
+							<p className="text-xs text-muted-foreground">
+								{gameState.phase === "setup"
+									? "Ear-training deck console for manual tempo & phase matching"
+									: `${gameState.selectedPattern.name} · ${deckA.tempo} ±${gameState.maxBpmVariation} BPM`}
+							</p>
 						</div>
 					</div>
-				</Card>
 
-				{/* Setup Controls */}
+					<div className="flex items-center gap-2">
+						{gameState.phase === "setup" && (
+							<Button onClick={startSession} size="default" className="px-5">
+								<Play className="h-4 w-4 fill-current" />
+								<span>Start Session</span>
+							</Button>
+						)}
+
+						{gameState.phase === "playing" && (
+							<Button
+								onClick={finishSession}
+								disabled={!decks.A.isPlaying || !decks.B.isPlaying}
+								variant="default"
+								size="default"
+								className="px-5"
+							>
+								<Trophy className="h-4 w-4" />
+								<span>Finish & Score</span>
+							</Button>
+						)}
+
+						{gameState.phase === "finished" && (
+							<Button
+								onClick={resetSession}
+								variant="default"
+								size="default"
+								className="px-5"
+							>
+								<RotateCcw className="h-4 w-4" />
+								<span>New Session</span>
+							</Button>
+						)}
+					</div>
+				</header>
+
+				{(decks.A.error || decks.B.error) && (
+					<Alert variant="destructive">
+						<AlertDescription>
+							{decks.A.error || decks.B.error}
+						</AlertDescription>
+					</Alert>
+				)}
+
+				{/* Setup Console */}
 				{gameState.phase === "setup" && (
-					<Card className="p-4">
-						<div className="space-y-4">
-							<h3 className="font-semibold">Session Setup</h3>
-							<label className="flex items-center gap-2 text-sm">
-								<input
-									type="checkbox"
-									checked={gameState.earTraining}
-									onChange={(event) => {
-										const earTraining = event.target.checked;
-										setGameState((prev) => ({ ...prev, earTraining }));
-									}}
-								/>
-								Hide timing indicators during practice
-							</label>
+					<section
+						aria-label="Session setup"
+						className="hardware-panel rounded-xl border border-white/[0.08] p-5 sm:p-6"
+					>
+						<div className="grid gap-6 lg:grid-cols-12">
+							{/* Left: Visual Beat Pattern Selector */}
+							<div className="space-y-3 lg:col-span-7">
+								<div className="flex items-center justify-between">
+									<span className="hardware-label">Beat Pattern</span>
+									<span className="font-mono text-[11px] text-muted-foreground">
+										16-step · 4/4
+									</span>
+								</div>
 
-							<div className="grid md:grid-cols-3 gap-4">
-								<div className="space-y-2">
-									<label htmlFor="beat-pattern" className="text-sm font-medium">
-										Beat Pattern
-									</label>
-									<Select
-										value={gameState.selectedPattern.id}
-										onValueChange={(patternId) => {
-											const pattern = BEAT_PATTERNS.find(
-												(p) => p.id === patternId,
-											);
-											setGameState((prev) => ({
-												...prev,
-												selectedPattern: pattern || prev.selectedPattern,
-											}));
-										}}
-									>
-										<SelectTrigger
-											id="beat-pattern"
-											className="[&>span]:line-clamp-none min-h-[2.5rem] h-auto items-start py-2 text-left [&>span]:text-left"
-										>
-											<SelectValue>
-												{gameState.selectedPattern?.name}
-											</SelectValue>
-										</SelectTrigger>
-										<SelectContent>
-											{BEAT_PATTERNS.map((pattern) => (
-												<SelectItem key={pattern.id} value={pattern.id}>
+								<div className="grid gap-2.5 sm:grid-cols-2">
+									{BEAT_PATTERNS.map((pattern) => {
+										const isSelected =
+											gameState.selectedPattern.id === pattern.id;
+										return (
+											<button
+												key={pattern.id}
+												type="button"
+												aria-pressed={isSelected}
+												onClick={() =>
+													setGameState((prev) => ({
+														...prev,
+														selectedPattern: pattern,
+													}))
+												}
+												className={cn(
+													"flex flex-col justify-between gap-3 rounded-lg border p-3.5 text-left transition-all",
+													isSelected
+														? "border-primary/60 bg-primary/[0.07] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
+														: "border-white/[0.07] bg-[#101217] hover:border-white/15 hover:bg-[#14171e]",
+												)}
+											>
+												<div className="flex items-start justify-between gap-2">
 													<div>
-														<div className="font-medium">{pattern.name}</div>
-														<div className="text-xs text-muted-foreground">
+														<div className="text-sm font-semibold text-foreground">
+															{pattern.name}
+														</div>
+														<div className="mt-0.5 text-xs text-muted-foreground">
 															{pattern.description}
 														</div>
 													</div>
-												</SelectItem>
-											))}
-										</SelectContent>
-									</Select>
-								</div>
+													{isSelected && (
+														<CheckCircle2 className="h-4 w-4 shrink-0 text-primary" />
+													)}
+												</div>
 
-								<div className="space-y-2">
-									<label htmlFor="base-tempo" className="text-sm font-medium">
-										Base Tempo
-									</label>
+												{/* Mini 16-step pattern preview */}
+												<div className="grid grid-cols-16 gap-0.5">
+													{pattern.pattern.map((beat, idx) => (
+														<span
+															// biome-ignore lint/suspicious/noArrayIndexKey: Fixed 16-step preview
+															key={idx}
+															className={cn(
+																"h-2 rounded-[1px]",
+																beat
+																	? isSelected
+																		? "bg-primary"
+																		: "bg-foreground/60"
+																	: idx % 4 === 0
+																		? "bg-white/12"
+																		: "bg-white/[0.04]",
+															)}
+														/>
+													))}
+												</div>
+											</button>
+										);
+									})}
+								</div>
+							</div>
+
+							{/* Right: Tempo, Range & Ear Training */}
+							<div className="flex flex-col justify-between gap-5 border-t border-white/[0.06] pt-5 lg:col-span-5 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-6">
+								{/* Base Tempo */}
+								<div className="space-y-2.5">
+									<div className="flex items-center justify-between">
+										<label htmlFor="base-tempo" className="hardware-label">
+											Base Tempo
+										</label>
+										<span className="font-mono text-[11px] text-muted-foreground">
+											60–200 BPM
+										</span>
+									</div>
+
 									<div className="relative">
 										<Input
 											id="base-tempo"
@@ -389,113 +447,167 @@ export const BeatmatchApp: React.FC = () => {
 												}
 											}}
 											placeholder="120"
-											className="w-full pr-12"
+											className="h-11 bg-[#0b0c0f] pr-14 font-mono text-lg font-semibold tabular-nums"
 										/>
-										<div className="absolute inset-y-0 right-0 flex items-center pr-3 pointer-events-none">
-											<span className="text-sm text-muted-foreground">BPM</span>
-										</div>
+										<span className="pointer-events-none absolute inset-y-0 right-3 flex items-center font-mono text-xs text-muted-foreground">
+											BPM
+										</span>
+									</div>
+
+									<div className="grid grid-cols-4 gap-1.5">
+										{TEMPO_PRESETS.map((preset) => (
+											<button
+												key={preset.bpm}
+												type="button"
+												onClick={() => updateDeck("A", { tempo: preset.bpm })}
+												className={cn(
+													"rounded-md border px-2 py-1.5 text-center transition-colors",
+													deckA.tempo === preset.bpm
+														? "border-primary/50 bg-primary/15 text-primary"
+														: "border-white/[0.07] bg-[#101217] text-muted-foreground hover:border-white/15 hover:text-foreground",
+												)}
+											>
+												<div className="font-mono text-xs font-semibold">
+													{preset.bpm}
+												</div>
+												<div className="text-[10px] opacity-75">
+													{preset.label}
+												</div>
+											</button>
+										))}
 									</div>
 								</div>
 
+								{/* Pitch Fader Range */}
 								<div className="space-y-2">
-									<label
-										htmlFor="tempo-variation"
-										className="text-sm font-medium"
-									>
-										Max tempo variation
-									</label>
-									<div className="relative">
-										<Select
-											value={String(gameState.maxBpmVariation)}
-											onValueChange={(maxBpmVariation) => {
-												setGameState((prev) => ({
-													...prev,
-													maxBpmVariation: parseInt(maxBpmVariation),
-												}));
-											}}
-										>
-											<SelectTrigger id="tempo-variation" className="pr-12">
-												<SelectValue
-													placeholder={`\u00B1 ${gameState.maxBpmVariation}`}
-												/>
-											</SelectTrigger>
-											<SelectContent>
-												{[
-													6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
-													20,
-												].map((bpm) => (
-													<SelectItem key={bpm} value={bpm.toString()}>
-														{`\u00B1 ${bpm}`}
-													</SelectItem>
-												))}
-											</SelectContent>
-										</Select>
-										<div className="absolute inset-y-0 right-0 flex items-center pr-3 pointer-events-none">
-											<span className="text-sm text-muted-foreground">BPM</span>
-										</div>
+									<div className="flex items-center justify-between">
+										<span className="hardware-label">Pitch Range</span>
+										<span className="font-mono text-xs text-foreground/80">
+											±{gameState.maxBpmVariation} BPM
+										</span>
+									</div>
+									<div className="grid grid-cols-6 gap-1.5">
+										{VARIATION_OPTIONS.map((bpm) => (
+											<button
+												key={bpm}
+												type="button"
+												onClick={() =>
+													setGameState((prev) => ({
+														...prev,
+														maxBpmVariation: bpm,
+													}))
+												}
+												className={cn(
+													"rounded-md border py-1.5 font-mono text-xs font-medium transition-colors",
+													gameState.maxBpmVariation === bpm
+														? "border-primary/60 bg-primary/15 text-primary"
+														: "border-white/[0.07] bg-[#101217] text-muted-foreground hover:border-white/15 hover:text-foreground",
+												)}
+											>
+												±{bpm}
+											</button>
+										))}
 									</div>
 								</div>
+
+								{/* Ear Training Toggle */}
+								<label className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-white/[0.07] bg-[#101217] px-3.5 py-3 transition-colors hover:border-white/15">
+									<div className="flex items-center gap-2.5">
+										<Ear className="h-4 w-4 shrink-0 text-primary" />
+										<span className="text-xs font-medium text-foreground">
+											Hide timing indicators during practice
+										</span>
+									</div>
+									<input
+										type="checkbox"
+										checked={gameState.earTraining}
+										onChange={(event) => {
+											const earTraining = event.target.checked;
+											setGameState((prev) => ({ ...prev, earTraining }));
+										}}
+										className="h-4 w-4 accent-amber-500"
+									/>
+								</label>
 							</div>
 						</div>
-					</Card>
+					</section>
 				)}
 
-				{/* Results */}
-				{gameState.phase === "finished" && gameState.alignmentMs !== null && (
-					<Card className="p-6 bg-gradient-deck">
-						<div className="text-center space-y-4">
-							<h3 className="text-2xl font-bold">Session Results</h3>
+				{/* Results Scoreboard */}
+				{gameState.phase === "finished" &&
+					gameState.alignmentMs !== null &&
+					scoreRating && (
+						<section
+							aria-label="Session results"
+							className="hardware-panel rounded-xl border border-white/[0.1] p-5 sm:p-6"
+						>
+							<div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] pb-4">
+								<div>
+									<span className="hardware-label">Session Readout</span>
+									<h2 className="mt-0.5 text-lg font-bold tracking-tight">
+										Beatmatch Results
+									</h2>
+								</div>
+								<span
+									className={cn(
+										"rounded-md border px-2.5 py-1 font-mono text-xs font-semibold uppercase tracking-wider",
+										scoreRating.tone,
+									)}
+								>
+									{scoreRating.label}
+								</span>
+							</div>
 
-							<div className="grid md:grid-cols-3 gap-4">
-								<div className="text-center">
-									<div className="text-3xl font-bold text-primary">
+							<div className="mt-4 grid gap-3 sm:grid-cols-3">
+								<div className="hardware-well rounded-lg border border-white/[0.06] p-4">
+									<div className="hardware-label">Beat Alignment Error</div>
+									<div className="mt-1 font-mono text-3xl font-bold tabular-nums text-primary">
 										{Math.round(gameState.alignmentMs)} ms
 									</div>
-									<div className="text-sm text-muted-foreground">
-										Beat alignment error
+									<div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-white/[0.06]">
+										<div
+											className="h-full rounded-full bg-primary transition-all"
+											style={{
+												width: `${Math.max(6, Math.min(100, 100 - (gameState.alignmentMs / 250) * 100))}%`,
+											}}
+										/>
 									</div>
 								</div>
 
-								<div className="text-center">
-									<div className="text-lg font-mono">
+								<div className="hardware-well rounded-lg border border-white/[0.06] p-4">
+									<div className="hardware-label">Your Match</div>
+									<div className="mt-1 font-mono text-2xl font-bold tabular-nums text-foreground">
 										{(
 											deckA.tempo +
 											deckA.tempoOffset -
 											deckB.tempoOffset
 										).toFixed(1)}{" "}
-										BPM
+										<span className="text-xs font-normal text-muted-foreground">
+											BPM
+										</span>
 									</div>
-									<div className="text-sm text-muted-foreground">
-										Your guess
+									<div className="mt-2 font-mono text-xs text-muted-foreground">
+										Tempo difference: {tempoDifference.toFixed(2)} BPM
 									</div>
 								</div>
 
-								<div className="text-center">
-									<div className="text-lg font-mono text-accent">
-										{deckB.tempo.toFixed(1)} BPM
+								<div className="hardware-well rounded-lg border border-white/[0.06] p-4">
+									<div className="hardware-label">Actual Deck B Tempo</div>
+									<div className="mt-1 font-mono text-2xl font-bold tabular-nums text-accent">
+										{deckB.tempo.toFixed(1)}{" "}
+										<span className="text-xs font-normal text-muted-foreground">
+											BPM
+										</span>
 									</div>
-									<div className="text-sm text-muted-foreground">
-										Actual tempo
+									<div className="mt-2 font-mono text-xs text-muted-foreground">
+										Deck A base: {deckA.tempo.toFixed(1)} BPM
 									</div>
 								</div>
 							</div>
+						</section>
+					)}
 
-							<div className="text-sm text-muted-foreground">
-								Tempo difference: {tempoDifference.toFixed(2)} BPM
-							</div>
-						</div>
-					</Card>
-				)}
-
-				{(decks.A.error || decks.B.error) && (
-					<Alert variant="destructive">
-						<AlertDescription>
-							{decks.A.error || decks.B.error}
-						</AlertDescription>
-					</Alert>
-				)}
-
-				{/* MIDI Controller */}
+				{/* MIDI Controller Strip */}
 				<MidiController
 					gameStarted={gameState.phase === "playing"}
 					onPlay={(deckId) => {
@@ -549,44 +661,93 @@ export const BeatmatchApp: React.FC = () => {
 					}}
 				/>
 
-				{gameState.phase === "playing" && (
-					<p className="text-sm text-muted-foreground">
-						Play both decks, match their speed, then nudge the beats into
-						alignment. Keep both playing when you score.
-					</p>
-				)}
-
-				{/* DJ Decks */}
+				{/* Active Console: Dual Decks + Crossfader Mixer */}
 				{gameState.selectedPattern && gameState.phase !== "setup" && (
-					<div className="grid lg:grid-cols-2 gap-6">
-						{DECK_IDS.map((deckId) => (
-							<Deck
-								key={deckId}
-								deckId={deckId}
-								maxBpmVariation={gameState.maxBpmVariation}
-								isPlaying={decks[deckId].isPlaying}
-								jogOffset={gameState.decks[deckId].jogWheelOffset}
-								tempo={gameState.decks[deckId].tempo}
-								tempoOffset={gameState.decks[deckId].tempoOffset}
-								volume={gameState.decks[deckId].volume}
-								currentBeat={decks[deckId].currentBeat}
-								showTiming={
-									gameState.phase !== "playing" || !gameState.earTraining
-								}
-								onNudge={decks[deckId].nudge}
-								pattern={gameState.selectedPattern.pattern}
-								patternName={gameState.selectedPattern.name}
-								isHidden={deckId === "B" && gameState.phase === "playing"}
-								disabled={gameState.phase === "finished"}
-								onPlay={decks[deckId].start}
-								onCue={decks[deckId].start}
-								onStop={decks[deckId].stop}
-								onTempoOffsetChange={(tempoOffset) =>
-									updateDeck(deckId, { tempoOffset })
-								}
-								onVolumeChange={(volume) => updateDeck(deckId, { volume })}
-							/>
-						))}
+					<div className="space-y-4">
+						{gameState.phase === "playing" && (
+							<div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/[0.06] bg-white/[0.02] px-3.5 py-2 text-xs text-muted-foreground">
+								<span>
+									Play both decks, match their speed, then nudge the beats into
+									alignment. Keep both playing when you score.
+								</span>
+								<span className="font-mono text-[11px] text-foreground/70">
+									{decks.A.isPlaying && decks.B.isPlaying
+										? "Ready to score"
+										: "Start both decks to unlock scoring"}
+								</span>
+							</div>
+						)}
+
+						<div className="grid gap-5 lg:grid-cols-2">
+							{DECK_IDS.map((deckId) => (
+								<Deck
+									key={deckId}
+									deckId={deckId}
+									maxBpmVariation={gameState.maxBpmVariation}
+									isPlaying={decks[deckId].isPlaying}
+									jogOffset={gameState.decks[deckId].jogWheelOffset}
+									tempo={gameState.decks[deckId].tempo}
+									tempoOffset={gameState.decks[deckId].tempoOffset}
+									volume={gameState.decks[deckId].volume}
+									currentBeat={decks[deckId].currentBeat}
+									showTiming={
+										gameState.phase !== "playing" || !gameState.earTraining
+									}
+									onNudge={decks[deckId].nudge}
+									pattern={gameState.selectedPattern.pattern}
+									patternName={gameState.selectedPattern.name}
+									isHidden={deckId === "B" && gameState.phase === "playing"}
+									disabled={gameState.phase === "finished"}
+									onPlay={decks[deckId].start}
+									onCue={decks[deckId].start}
+									onStop={decks[deckId].stop}
+									onTempoOffsetChange={(tempoOffset) =>
+										updateDeck(deckId, { tempoOffset })
+									}
+									onVolumeChange={(volume) => updateDeck(deckId, { volume })}
+								/>
+							))}
+						</div>
+
+						{/* Master Crossfader Strip */}
+						<div className="hardware-panel rounded-xl border border-white/[0.08] px-5 py-3.5">
+							<div className="mx-auto flex max-w-md flex-col gap-1.5">
+								<div className="flex items-center justify-between">
+									<span className="font-mono text-xs font-bold text-primary">
+										A
+									</span>
+									<button
+										type="button"
+										disabled={
+											gameState.phase === "finished" ||
+											gameState.crossfaderPosition === 0.5
+										}
+										onClick={() => handleCrossfaderChange(0.5)}
+										className="hardware-label flex items-center gap-1.5 transition-colors hover:text-foreground disabled:opacity-50"
+									>
+										<Sliders className="h-3 w-3" />
+										Crossfader
+									</button>
+									<span className="font-mono text-xs font-bold text-accent">
+										B
+									</span>
+								</div>
+								<Slider
+									disabled={gameState.phase === "finished"}
+									accent="neutral"
+									centerMark
+									aria-label="Crossfader"
+									value={[gameState.crossfaderPosition * 100]}
+									onValueChange={(value) =>
+										handleCrossfaderChange(value[0] / 100)
+									}
+									min={0}
+									max={100}
+									step={1}
+									className="w-full"
+								/>
+							</div>
+						</div>
 					</div>
 				)}
 
