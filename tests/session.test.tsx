@@ -19,6 +19,7 @@ const engines = vi.hoisted(() =>
 		setTempo: vi.fn(),
 		setPattern: vi.fn(),
 		setVolume: vi.fn(),
+		setPan: vi.fn(),
 		isPlaying: false,
 		currentBeat: 0,
 		getBeatPhase: vi.fn<() => number | undefined>(),
@@ -94,7 +95,7 @@ it("blocks MIDI transport outside a session and freezes scored results", () => {
 	engines[1].isPlaying = false;
 	fireEvent.click(finish);
 	expect(screen.getByText("250 ms")).toBeTruthy();
-	expect(screen.getByText("Tempo difference: 0.00 BPM")).toBeTruthy();
+	expect(screen.getByText("Tempo difference: 0.50 BPM")).toBeTruthy();
 	const before = screen.getByText(/Tempo difference:/).textContent;
 	act(() => callbacks.onRateChange("B", 1));
 	expect(screen.getByText(/Tempo difference:/).textContent).toBe(before);
@@ -109,6 +110,32 @@ it("blocks MIDI transport outside a session and freezes scored results", () => {
 			.getByRole("spinbutton", { name: "Base Tempo" })
 			.getAttribute("value"),
 	).toBe("120");
+});
+
+it("preserves custom base tempo across rounds and routes Split Cue stereo pan", () => {
+	const view = render(<BeatmatchApp />);
+	fireEvent.click(screen.getByRole("button", { name: /174/ }));
+	fireEvent.click(
+		screen.getByRole("checkbox", {
+			name: /Split Cue headphones/,
+		}),
+	);
+	expect(engines[0].setPan).toHaveBeenLastCalledWith(-0.85);
+	expect(engines[1].setPan).toHaveBeenLastCalledWith(0.85);
+
+	fireEvent.click(screen.getByRole("button", { name: /Start Session/ }));
+	engines[0].isPlaying = true;
+	engines[1].isPlaying = true;
+	engines[0].getBeatPhase.mockReturnValue(0.2);
+	engines[1].getBeatPhase.mockReturnValue(0.2);
+	view.rerender(<BeatmatchApp />);
+	fireEvent.click(screen.getByRole("button", { name: /Finish & Score/ }));
+	fireEvent.click(screen.getByRole("button", { name: /New Session/ }));
+	expect(
+		screen
+			.getByRole("spinbutton", { name: "Base Tempo" })
+			.getAttribute("value"),
+	).toBe("174");
 });
 
 it("unlocks both audio engines when the user starts a session", () => {

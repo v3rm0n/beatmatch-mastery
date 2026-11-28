@@ -18,9 +18,9 @@ export class Hat implements Instrument {
 	) {
 		this.ctx = ctx;
 		this.ratios = [1, 1.342, 1.2312, 1.6532, 1.9523, 2.1523];
-		this.tone = 130.81;
-		this.decay = 0.5;
-		this.volume = 1;
+		this.tone = 280;
+		this.decay = 0.09;
+		this.volume = 0.45;
 		this.fxAmount = 0;
 	}
 
@@ -28,11 +28,11 @@ export class Hat implements Instrument {
 		this.oscEnvelope = this.ctx.createGain();
 		this.bndPass = this.ctx.createBiquadFilter();
 		this.bndPass.type = "bandpass";
-		this.bndPass.frequency.value = 20000;
-		this.bndPass.Q.value = 0.2;
+		this.bndPass.frequency.value = 10000;
+		this.bndPass.Q.value = 0.4;
 		this.hipass = this.ctx.createBiquadFilter();
 		this.hipass.type = "highpass";
-		this.hipass.frequency.value = 5000;
+		this.hipass.frequency.value = 6500;
 		this.panner = this.ctx.createStereoPanner();
 
 		this.bndPass.connect(this.hipass);
@@ -64,11 +64,11 @@ export class Hat implements Instrument {
 		this.oscEnvelope.gain.setValueAtTime(0.00001 * this.volume, time);
 		this.oscEnvelope.gain.exponentialRampToValueAtTime(
 			1 * this.volume,
-			time + 0.067 * this.decay,
+			time + 0.002,
 		);
 		this.oscEnvelope.gain.exponentialRampToValueAtTime(
-			0.3 * this.volume,
-			time + 0.1 * this.decay,
+			0.25 * this.volume,
+			time + 0.35 * this.decay,
 		);
 		this.oscEnvelope.gain.exponentialRampToValueAtTime(
 			0.00001 * this.volume,

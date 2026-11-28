@@ -158,6 +158,30 @@ describe("audio lifecycle and scheduling", () => {
 		expect(worker.terminate).toHaveBeenCalledTimes(1);
 		expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:worker");
 	});
+	it("clamps stereo pan and preserves Split Cue pan across stop", () => {
+		const panners: {
+			pan: { value: number };
+			connect: ReturnType<typeof vi.fn>;
+			disconnect: ReturnType<typeof vi.fn>;
+		}[] = [];
+		(context as Record<string, unknown>).createStereoPanner = vi.fn(() => {
+			const panner = {
+				pan: { value: 0 },
+				connect: vi.fn(),
+				disconnect: vi.fn(),
+			};
+			panners.push(panner);
+			return panner;
+		});
+		const engine = new AudioEngine("B");
+		engine.setPan(2.5);
+		expect(panners[0].pan.value).toBe(1);
+		engine.setPan(-0.85);
+		engine.stop();
+		expect(panners[0].disconnect).toHaveBeenCalled();
+		expect(panners.at(-1)?.pan.value).toBe(-0.85);
+		engine.dispose();
+	});
 });
 
 it("unlocks audio without starting notes", async () => {

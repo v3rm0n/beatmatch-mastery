@@ -17,21 +17,19 @@ export class Kick implements Instrument {
 		private readonly destination: AudioNode = ctx.destination,
 	) {
 		this.ctx = ctx;
-		this.tone = 167.1;
-		this.decay = 0.5;
+		this.tone = 155;
+		this.decay = 0.28;
 		this.volume = 1;
 		this.fxAmount = 0;
 	}
 
 	makeDistortionCurve(amount: number) {
-		var k = amount / 4,
-			n_samples = 44100,
-			curve = new Float32Array(n_samples),
-			deg = Math.PI / 180,
-			i = 0,
-			x: number;
-		for (; i < n_samples; ++i) {
-			x = (i * 2) / n_samples - 1;
+		const k = amount / 4;
+		const nSamples = 44100;
+		const curve = new Float32Array(nSamples);
+		const deg = Math.PI / 180;
+		for (let i = 0; i < nSamples; ++i) {
+			const x = (i * 2) / nSamples - 1;
 			curve[i] = ((3 + k) * x * 20 * deg) / (Math.PI + k * Math.abs(x));
 		}
 		return curve;
@@ -59,16 +57,18 @@ export class Kick implements Instrument {
 		}
 		this.setup();
 
+		// Tight 3ms attack transient for crisp, audible beat alignment
 		this.osc.frequency.setValueAtTime(this.tone, time);
-		this.gain.gain.setValueAtTime(0, time);
-		this.gain.gain.linearRampToValueAtTime(this.volume, time + 0.1);
+		this.osc.frequency.exponentialRampToValueAtTime(38, time + 0.075);
+		this.osc.frequency.exponentialRampToValueAtTime(24, time + this.decay);
 
-		this.osc.frequency.exponentialRampToValueAtTime(1, time + this.decay);
+		this.gain.gain.setValueAtTime(0, time);
+		this.gain.gain.linearRampToValueAtTime(this.volume, time + 0.003);
 		this.gain.gain.exponentialRampToValueAtTime(
 			0.01 * this.volume,
 			time + this.decay,
 		);
-		this.gain.gain.linearRampToValueAtTime(0, time + this.decay + 0.1);
+		this.gain.gain.linearRampToValueAtTime(0, time + this.decay + 0.015);
 
 		const nodes = [this.osc, this.gain, this.distortion];
 		this.osc.onended = () => {
@@ -76,7 +76,7 @@ export class Kick implements Instrument {
 		};
 		this.osc.start(time);
 
-		this.osc.stop(time + this.decay + 0.1);
+		this.osc.stop(time + this.decay + 0.02);
 	}
 
 	setVolume = (vol: number) => {

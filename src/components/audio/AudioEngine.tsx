@@ -6,6 +6,7 @@ import { Kick } from "@/components/audio/Kick";
 import { Snare } from "@/components/audio/Snare";
 
 export type Beat = "kick" | "snare" | "hat" | "clap" | Beat[] | false;
+export type DeckKit = "A" | "B";
 
 export interface BeatPattern {
 	id: string;
@@ -39,6 +40,29 @@ export const BEAT_PATTERNS: BeatPattern[] = [
 		description: "Classic house/techno kick pattern",
 	},
 	{
+		id: "house-groove",
+		name: "House Groove",
+		pattern: [
+			"kick",
+			false,
+			"hat",
+			false,
+			["kick", "clap"],
+			false,
+			"hat",
+			false,
+			"kick",
+			false,
+			"hat",
+			false,
+			["kick", "clap"],
+			false,
+			"hat",
+			false,
+		],
+		description: "Kick, claps, and crisp off-beat hi-hats",
+	},
+	{
 		id: "four-on-floor-clap",
 		name: "4 on the Floor with clap",
 		pattern: [
@@ -65,24 +89,47 @@ export const BEAT_PATTERNS: BeatPattern[] = [
 		id: "dnb",
 		name: "Drum & Bass",
 		pattern: [
+			["kick", "hat"],
+			false,
+			"hat",
+			false,
+			["snare", "hat"],
+			false,
+			"hat",
+			false,
+			"hat",
+			false,
+			["kick", "hat"],
+			false,
+			["snare", "hat"],
+			false,
+			"hat",
+			false,
+		],
+		description: "2-step DnB break with driving hats",
+	},
+	{
+		id: "uk-garage",
+		name: "UK Garage",
+		pattern: [
 			"kick",
 			false,
-			false,
-			false,
-			`snare`,
-			false,
-			false,
-			false,
-			false,
-			false,
-			"kick",
+			"hat",
 			false,
 			"snare",
 			false,
+			"hat",
+			"kick",
 			false,
+			false,
+			["kick", "hat"],
+			false,
+			"snare",
+			false,
+			"hat",
 			false,
 		],
-		description: "Standard DNB break pattern",
+		description: "Syncopated 2-step kick, snare & hats",
 	},
 	{
 		id: "minimal",
@@ -90,34 +137,42 @@ export const BEAT_PATTERNS: BeatPattern[] = [
 		pattern: [
 			"kick",
 			false,
+			"hat",
 			false,
 			false,
 			false,
-			false,
-			false,
+			"hat",
 			false,
 			"kick",
 			false,
+			"hat",
 			false,
 			false,
 			false,
-			false,
-			false,
+			"hat",
 			false,
 		],
-		description: "Simple minimal pattern",
+		description: "Sparse kick with steady off-beat hats",
 	},
 ];
 
+export const getComplementaryPattern = (primary: BeatPattern): BeatPattern => {
+	const index = BEAT_PATTERNS.findIndex((p) => p.id === primary.id);
+	if (index === -1 || BEAT_PATTERNS.length < 2) return primary;
+	return BEAT_PATTERNS[(index + 1) % BEAT_PATTERNS.length];
+};
+
 export class AudioEngine {
 	private audioContext: AudioContext;
-	private nextNoteTime: number = 0;
-	private scheduleAheadTime: number = 0.1; // 100ms scheduling
-	private tempo: number = 120;
-	private currentNote: number = 0;
+	private nextNoteTime = 0;
+	private scheduleAheadTime = 0.1; // 100ms scheduling
+	private tempo = 120;
+	private currentNote = 0;
 	private pattern: Beat[] = [];
 	private timerWorker: Worker;
 	private output: GainNode;
+	private panner: StereoPannerNode | null = null;
+	private pan = 0;
 	private playing = false;
 	private disposed = false;
 	private playbackVersion = 0;
@@ -125,8 +180,10 @@ export class AudioEngine {
 	private audibleBeat = 0;
 	private audibleStepTime: number | undefined;
 	private instruments: Record<"kick" | "snare" | "hat" | "clap", Instrument>;
+	private readonly kit: DeckKit;
 
-	constructor() {
+	constructor(kit: DeckKit = "A") {
+		this.kit = kit;
 		this.audioContext =
 			new //biome-ignore lint/suspicious/noExplicitAny: Need to check for webkitAudioContext
 			(window.AudioContext || (window as any).webkitAudioContext)();
@@ -157,6 +214,7 @@ export class AudioEngine {
 			this.timerWorker = new Worker(workerUrl);
 		} catch (error) {
 			this.output.disconnect();
+			this.panner?.disconnect();
 			void this.audioContext.close();
 			throw error;
 		} finally {
@@ -169,13 +227,39 @@ export class AudioEngine {
 
 	private createOutput() {
 		this.output = this.audioContext.createGain();
-		this.output.connect(this.audioContext.destination);
-		this.instruments = {
-			kick: new Kick(this.audioContext, this.output),
-			snare: new Snare(this.audioContext, this.output),
-			hat: new Hat(this.audioContext, this.output),
-			clap: new Clap(this.audioContext, this.output),
-		};
+		if (typeof this.audioContext.createStereoPanner === "function") {
+			this.panner = this.audioContext.createStereoPanner();
+			this.panner.pan.value = this.pan;
+			this.output.connect(this.panner);
+			this.panner.connect(this.audioContext.destination);
+		} else {
+			this.panner = null;
+			this.output.connect(this.audioContext.destination);
+		}
+
+		const kick = new Kick(this.audioContext, this.output);
+		const snare = new Snare(this.audioContext, this.output);
+		const hat = new Hat(this.audioContext, this.output);
+		const clap = new Clap(this.audioContext, this.output);
+
+		// Give Deck A and Deck B distinct sonic character so DJs can tell them apart by ear
+		if (this.kit === "A") {
+			kick.tone = 148;
+			kick.decay = 0.3;
+			snare.tone = 110;
+			hat.tone = 260;
+			clap.tone = 125;
+		} else {
+			kick.tone = 192;
+			kick.decay = 0.22;
+			kick.fxAmount = 12;
+			snare.tone = 155;
+			hat.tone = 340;
+			hat.decay = 0.075;
+			clap.tone = 175;
+		}
+
+		this.instruments = { kick, snare, hat, clap };
 	}
 
 	setTempo(tempo: number) {
@@ -190,6 +274,14 @@ export class AudioEngine {
 	setVolume(volume: number) {
 		if (Number.isFinite(volume)) {
 			this.output.gain.value = Math.max(0, Math.min(1, volume));
+		}
+	}
+
+	setPan(pan: number) {
+		if (!Number.isFinite(pan)) return;
+		this.pan = Math.max(-1, Math.min(1, pan));
+		if (this.panner) {
+			this.panner.pan.value = this.pan;
 		}
 	}
 
@@ -306,6 +398,7 @@ export class AudioEngine {
 		// Disconnect queued notes and tails, including when immediately cueing again.
 		const volume = this.output.gain.value;
 		this.output.disconnect();
+		this.panner?.disconnect();
 		if (!this.disposed) {
 			this.createOutput();
 			this.setVolume(volume);
@@ -330,7 +423,7 @@ export class AudioEngine {
 	}
 }
 
-export const useAudioEngine = () => {
+export const useAudioEngine = (kit: DeckKit = "A") => {
 	const audioEngineRef = useRef<AudioEngine | null>(null);
 	const playbackVersion = useRef(0);
 	const [error, setError] = useState<string | null>(null);
@@ -339,7 +432,7 @@ export const useAudioEngine = () => {
 
 	useEffect(() => {
 		try {
-			audioEngineRef.current = new AudioEngine();
+			audioEngineRef.current = new AudioEngine(kit);
 		} catch {
 			setError(
 				"Audio is unavailable in this browser. Check your audio permissions or try another browser.",
@@ -351,7 +444,7 @@ export const useAudioEngine = () => {
 			audioEngineRef.current?.dispose();
 			audioEngineRef.current = null;
 		};
-	}, []);
+	}, [kit]);
 
 	useEffect(() => {
 		let animationFrameId: number;
@@ -446,6 +539,10 @@ export const useAudioEngine = () => {
 		),
 		setVolume: useCallback(
 			(volume: number) => audioEngineRef.current?.setVolume(volume),
+			[],
+		),
+		setPan: useCallback(
+			(pan: number) => audioEngineRef.current?.setPan(pan),
 			[],
 		),
 	};
