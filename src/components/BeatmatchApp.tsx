@@ -1,15 +1,21 @@
 import {
 	CheckCircle2,
+	Clock,
 	Ear,
+	Flame,
 	Headphones,
+	Keyboard,
+	Lock,
 	Play,
+	Repeat,
 	RotateCcw,
 	Shuffle,
 	Sliders,
+	Square,
 	Trophy,
 } from "lucide-react";
 import type React from "react";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
 	BEAT_PATTERNS,
 	type BeatPattern,
@@ -25,6 +31,16 @@ import {
 	computePhaseAlignment,
 	formatDirectionalFeedback,
 } from "@/lib/scoring";
+import {
+	clearStats,
+	DIFFICULTY_PRESETS,
+	type DifficultyPreset,
+	loadStats,
+	type PracticeStats,
+	type RoundSummary,
+	recordRoundStat,
+	saveStats,
+} from "@/lib/stats";
 import { generateRandomTempo } from "@/lib/tempo";
 import { cn } from "@/lib/utils";
 import { DECK_IDS, type DeckId } from "@/types/deck";
@@ -38,35 +54,58 @@ interface DeckState {
 	tempoOffset: number;
 	jogWheelOffset: number;
 	volume: number;
+	lowKill: boolean;
 }
 
 interface GameState {
 	phase: "setup" | "playing" | "finished";
+	sessionMode: "single" | "endless";
 	selectedPattern: BeatPattern;
 	deckBPattern: BeatPattern;
 	independentPatterns: boolean;
 	decks: Record<DeckId, DeckState>;
 	crossfaderPosition: number;
 	splitCue: boolean;
+	autoLock: boolean;
+	timeLimitSec: number | null;
 	alignmentMs: number | null;
 	signedAlignmentMs: number | null;
+	elapsedSec: number;
+	setRounds: RoundSummary[];
 	earTraining: boolean;
 	maxBpmVariation: number;
 }
 
 const INITIAL_STATE: GameState = {
 	phase: "setup",
+	sessionMode: "single",
 	selectedPattern: BEAT_PATTERNS[0],
 	deckBPattern: BEAT_PATTERNS[0],
 	independentPatterns: false,
 	decks: {
-		A: { tempo: 120, tempoOffset: 0, jogWheelOffset: 0, volume: 1 },
-		B: { tempo: 120, tempoOffset: 0, jogWheelOffset: 0, volume: 1 },
+		A: {
+			tempo: 120,
+			tempoOffset: 0,
+			jogWheelOffset: 0,
+			volume: 1,
+			lowKill: false,
+		},
+		B: {
+			tempo: 120,
+			tempoOffset: 0,
+			jogWheelOffset: 0,
+			volume: 1,
+			lowKill: false,
+		},
 	},
 	crossfaderPosition: 0.5,
 	splitCue: false,
+	autoLock: false,
+	timeLimitSec: null,
 	alignmentMs: null,
 	signedAlignmentMs: null,
+	elapsedSec: 0,
+	setRounds: [],
 	earTraining: true,
 	maxBpmVariation: 6,
 };
@@ -79,12 +118,26 @@ const TEMPO_PRESETS = [
 ];
 
 const VARIATION_OPTIONS = [6, 8, 10, 12, 16, 20];
+const TIME_LIMIT_OPTIONS: { value: number | null; label: string }[] = [
+	{ value: null, label: "Off" },
+	{ value: 60, label: "60s" },
+	{ value: 30, label: "30s" },
+];
+
+const formatDuration = (seconds: number) => {
+	const clamped = Math.max(0, Math.floor(seconds));
+	const mins = Math.floor(clamped / 60);
+	const secs = clamped % 60;
+	return `${mins}:${secs.toString().padStart(2, "0")}`;
+};
 
 export const BeatmatchApp: React.FC = () => {
 	const { toast } = useToast();
 	const jogWheelTimeouts = useRef<
 		Record<DeckId, ReturnType<typeof setTimeout> | null>
 	>({ A: null, B: null });
+	const lockHoldMsRef = useRef(0);
+	const roundStartRef = useRef<number>(Date.now());
 
 	useEffect(() => {
 		return () => {
@@ -94,30 +147,40 @@ export const BeatmatchApp: React.FC = () => {
 		};
 	}, []);
 
-	const decks = {
-		A: useAudioEngine("A"),
-		B: useAudioEngine("B"),
-	};
+	const deckAEngine = useAudioEngine("A");
+	const deckBEngine = useAudioEngine("B");
+	const decks = useMemo(
+		() => ({ A: deckAEngine, B: deckBEngine }),
+		[deckAEngine, deckBEngine],
+	);
 
 	const [gameState, setGameState] = useState<GameState>(INITIAL_STATE);
+	const [stats, setStats] = useState<PracticeStats>(() => loadStats());
+	const [showShortcuts, setShowShortcuts] = useState(false);
+	const [lockProgress, setLockProgress] = useState(0);
+	const [liveElapsedSec, setLiveElapsedSec] = useState(0);
+
 	const { A: deckA, B: deckB } = gameState.decks;
 	const signedTempoDifference =
 		deckB.tempo + deckB.tempoOffset - (deckA.tempo + deckA.tempoOffset);
 	const tempoDifference = Math.abs(signedTempoDifference);
 
-	const updateDeck = (deckId: DeckId, changes: Partial<DeckState>) => {
-		setGameState((prev) =>
-			prev.phase === "finished"
-				? prev
-				: {
-						...prev,
-						decks: {
-							...prev.decks,
-							[deckId]: { ...prev.decks[deckId], ...changes },
+	const updateDeck = useCallback(
+		(deckId: DeckId, changes: Partial<DeckState>) => {
+			setGameState((prev) =>
+				prev.phase === "finished"
+					? prev
+					: {
+							...prev,
+							decks: {
+								...prev.decks,
+								[deckId]: { ...prev.decks[deckId], ...changes },
+							},
 						},
-					},
-		);
-	};
+			);
+		},
+		[],
+	);
 
 	useEffect(() => {
 		decks.A.setTempo(deckA.tempo + deckA.tempoOffset);
@@ -129,7 +192,31 @@ export const BeatmatchApp: React.FC = () => {
 		decks.B.setPan?.(gameState.splitCue ? 0.85 : 0);
 	}, [decks.A, decks.B, gameState.splitCue]);
 
-	const startSession = () => {
+	useEffect(() => {
+		decks.A.setLowKill?.(deckA.lowKill);
+		decks.B.setLowKill?.(deckB.lowKill);
+	}, [decks.A, decks.B, deckA.lowKill, deckB.lowKill]);
+
+	const persistRound = useCallback((round: RoundSummary) => {
+		setStats((prev) => {
+			const next = recordRoundStat(prev, round);
+			saveStats(next);
+			return next;
+		});
+	}, []);
+
+	const applyPreset = (preset: DifficultyPreset) => {
+		setGameState((prev) => ({
+			...prev,
+			maxBpmVariation: preset.maxBpmVariation,
+			earTraining: preset.earTraining,
+			splitCue: preset.splitCue,
+			independentPatterns: preset.independentPatterns,
+			timeLimitSec: preset.timeLimitSec,
+		}));
+	};
+
+	const startSession = useCallback(() => {
 		if (!gameState.selectedPattern) {
 			toast({
 				title: "Select a beat pattern",
@@ -160,17 +247,29 @@ export const BeatmatchApp: React.FC = () => {
 			? getComplementaryPattern(gameState.selectedPattern)
 			: gameState.selectedPattern;
 
+		roundStartRef.current = Date.now();
+		lockHoldMsRef.current = 0;
+		setLockProgress(0);
+		setLiveElapsedSec(0);
+
 		setGameState((prev) => ({
 			...prev,
 			phase: "playing",
 			deckBPattern,
 			decks: {
 				...prev.decks,
-				A: { ...prev.decks.A, jogWheelOffset: 0 },
-				B: { ...prev.decks.B, tempo: randomTempo, jogWheelOffset: 0 },
+				A: { ...prev.decks.A, jogWheelOffset: 0, lowKill: false },
+				B: {
+					...prev.decks.B,
+					tempo: randomTempo,
+					jogWheelOffset: 0,
+					lowKill: false,
+				},
 			},
 			alignmentMs: null,
 			signedAlignmentMs: null,
+			elapsedSec: 0,
+			setRounds: [],
 		}));
 
 		for (const deckId of DECK_IDS) {
@@ -188,13 +287,25 @@ export const BeatmatchApp: React.FC = () => {
 		}
 
 		toast({
-			title: "Session live",
+			title:
+				gameState.sessionMode === "endless"
+					? "Endless Set live"
+					: "Session live",
 			description:
 				"Match Deck B's tempo and phase to Deck A by ear. Deck B's BPM is hidden.",
 		});
-	};
+	}, [
+		deckA.tempo,
+		decks,
+		gameState.decks,
+		gameState.independentPatterns,
+		gameState.maxBpmVariation,
+		gameState.selectedPattern,
+		gameState.sessionMode,
+		toast,
+	]);
 
-	const finishSession = () => {
+	const scoreCurrentMatch = useCallback(() => {
 		const phaseA = decks.A.getBeatPhase();
 		const phaseB = decks.B.getBeatPhase();
 		if (phaseA === undefined || phaseB === undefined) {
@@ -209,36 +320,329 @@ export const BeatmatchApp: React.FC = () => {
 			phaseB,
 			deckA.tempo + deckA.tempoOffset,
 		);
+		const elapsedSec = Math.max(
+			1,
+			Math.round((Date.now() - roundStartRef.current) / 1000),
+		);
+		const match = computeMatchScore(alignmentMs, tempoDifference);
+		const roundSummary: RoundSummary = {
+			alignmentMs,
+			tempoDiff: tempoDifference,
+			elapsedSec,
+			score: match.score,
+			label: match.label,
+		};
+
+		persistRound(roundSummary);
+
+		if (gameState.sessionMode === "endless") {
+			// Keep Deck A running, stop only Deck B and load the next hidden tempo
+			const nextTempo = generateRandomTempo(
+				deckA.tempo + deckA.tempoOffset,
+				gameState.maxBpmVariation,
+			);
+			const nextDeckBPattern = gameState.independentPatterns
+				? getComplementaryPattern(gameState.deckBPattern)
+				: gameState.selectedPattern;
+
+			decks.B.stop();
+			decks.B.setTempo(nextTempo);
+			decks.B.setPattern(nextDeckBPattern.pattern);
+			roundStartRef.current = Date.now();
+			lockHoldMsRef.current = 0;
+			setLockProgress(0);
+			setLiveElapsedSec(0);
+
+			setGameState((prev) => ({
+				...prev,
+				deckBPattern: nextDeckBPattern,
+				setRounds: [...prev.setRounds, roundSummary],
+				decks: {
+					...prev.decks,
+					B: {
+						...prev.decks.B,
+						tempo: nextTempo,
+						tempoOffset: 0,
+						jogWheelOffset: 0,
+						lowKill: false,
+					},
+				},
+			}));
+
+			toast({
+				title: `Track #${gameState.setRounds.length + 1}: ${match.score}% (${match.label})`,
+				description: `${Math.round(alignmentMs)} ms · ${tempoDifference.toFixed(2)} BPM diff. Next track cued on Deck B.`,
+			});
+			return;
+		}
 
 		decks.A.stop();
 		decks.B.stop();
+		lockHoldMsRef.current = 0;
+		setLockProgress(0);
 		setGameState((prev) => ({
 			...prev,
 			phase: "finished",
 			alignmentMs,
 			signedAlignmentMs,
+			elapsedSec,
 		}));
-	};
+	}, [
+		deckA.tempo,
+		deckA.tempoOffset,
+		decks,
+		gameState.deckBPattern,
+		gameState.independentPatterns,
+		gameState.maxBpmVariation,
+		gameState.selectedPattern,
+		gameState.sessionMode,
+		gameState.setRounds.length,
+		persistRound,
+		tempoDifference,
+		toast,
+	]);
 
-	const resetSession = () => {
+	const endEndlessSet = useCallback(() => {
+		decks.A.stop();
+		decks.B.stop();
+		lockHoldMsRef.current = 0;
+		setLockProgress(0);
+		setGameState((prev) => {
+			if (prev.setRounds.length === 0) {
+				return {
+					...INITIAL_STATE,
+					sessionMode: prev.sessionMode,
+					selectedPattern: prev.selectedPattern,
+					deckBPattern: prev.selectedPattern,
+					independentPatterns: prev.independentPatterns,
+					earTraining: prev.earTraining,
+					splitCue: prev.splitCue,
+					autoLock: prev.autoLock,
+					timeLimitSec: prev.timeLimitSec,
+					maxBpmVariation: prev.maxBpmVariation,
+					decks: {
+						A: { ...INITIAL_STATE.decks.A, tempo: prev.decks.A.tempo },
+						B: { ...INITIAL_STATE.decks.B, tempo: prev.decks.A.tempo },
+					},
+				};
+			}
+			const last = prev.setRounds[prev.setRounds.length - 1];
+			return {
+				...prev,
+				phase: "finished",
+				alignmentMs: last.alignmentMs,
+				signedAlignmentMs: 0,
+				elapsedSec: prev.setRounds.reduce((sum, r) => sum + r.elapsedSec, 0),
+			};
+		});
+	}, [decks]);
+
+	const resetSession = useCallback(() => {
 		decks.A.stop();
 		decks.B.stop();
 		for (const deckId of DECK_IDS)
 			clearTimeout(jogWheelTimeouts.current[deckId]);
+		lockHoldMsRef.current = 0;
+		setLockProgress(0);
+		setLiveElapsedSec(0);
 		setGameState((prev) => ({
 			...INITIAL_STATE,
+			sessionMode: prev.sessionMode,
 			selectedPattern: prev.selectedPattern,
 			deckBPattern: prev.selectedPattern,
 			independentPatterns: prev.independentPatterns,
 			earTraining: prev.earTraining,
 			splitCue: prev.splitCue,
+			autoLock: prev.autoLock,
+			timeLimitSec: prev.timeLimitSec,
 			maxBpmVariation: prev.maxBpmVariation,
 			decks: {
 				A: { ...INITIAL_STATE.decks.A, tempo: prev.decks.A.tempo },
 				B: { ...INITIAL_STATE.decks.B, tempo: prev.decks.A.tempo },
 			},
 		}));
-	};
+	}, [decks]);
+
+	// Live stopwatch + optional Mix-Out countdown
+	useEffect(() => {
+		if (gameState.phase !== "playing") return;
+		const id = setInterval(() => {
+			const elapsed = Math.floor((Date.now() - roundStartRef.current) / 1000);
+			setLiveElapsedSec(elapsed);
+			if (
+				gameState.timeLimitSec !== null &&
+				elapsed >= gameState.timeLimitSec
+			) {
+				if (decks.A.isPlaying && decks.B.isPlaying) {
+					scoreCurrentMatch();
+				} else {
+					toast({
+						title: "Time's up!",
+						description:
+							"Mix-Out countdown ended before both decks were locked.",
+						variant: "destructive",
+					});
+					resetSession();
+				}
+			}
+		}, 250);
+		return () => clearInterval(id);
+	}, [
+		decks.A.isPlaying,
+		decks.B.isPlaying,
+		gameState.phase,
+		gameState.timeLimitSec,
+		resetSession,
+		scoreCurrentMatch,
+		toast,
+	]);
+
+	// Hands-free Hold-to-Lock auto-scoring (2 bars = 8 beats)
+	useEffect(() => {
+		if (
+			!gameState.autoLock ||
+			gameState.phase !== "playing" ||
+			!decks.A.isPlaying ||
+			!decks.B.isPlaying
+		) {
+			lockHoldMsRef.current = 0;
+			setLockProgress(0);
+			return;
+		}
+		const effectiveBpmA = deckA.tempo + deckA.tempoOffset;
+		const targetHoldMs = (8 * 60_000) / Math.max(60, effectiveBpmA);
+		const id = setInterval(() => {
+			const phaseA = decks.A.getBeatPhase();
+			const phaseB = decks.B.getBeatPhase();
+			if (phaseA === undefined || phaseB === undefined) {
+				lockHoldMsRef.current = 0;
+				setLockProgress(0);
+				return;
+			}
+			const { alignmentMs } = computePhaseAlignment(
+				phaseA,
+				phaseB,
+				effectiveBpmA,
+			);
+			if (tempoDifference <= 0.25 && alignmentMs <= 25) {
+				lockHoldMsRef.current += 100;
+				const pct = Math.min(100, (lockHoldMsRef.current / targetHoldMs) * 100);
+				setLockProgress(pct);
+				if (lockHoldMsRef.current >= targetHoldMs) {
+					lockHoldMsRef.current = 0;
+					setLockProgress(0);
+					scoreCurrentMatch();
+				}
+			} else {
+				lockHoldMsRef.current = 0;
+				setLockProgress(0);
+			}
+		}, 100);
+		return () => clearInterval(id);
+	}, [
+		deckA.tempo,
+		deckA.tempoOffset,
+		decks.A,
+		decks.B,
+		gameState.autoLock,
+		gameState.phase,
+		scoreCurrentMatch,
+		tempoDifference,
+	]);
+
+	// Keyboard shortcuts for fluid practice
+	useEffect(() => {
+		const onKeyDown = (event: KeyboardEvent) => {
+			if (event.metaKey || event.ctrlKey || event.altKey) return;
+			const target = event.target as HTMLElement | null;
+			if (
+				target &&
+				(target.tagName === "INPUT" ||
+					target.tagName === "TEXTAREA" ||
+					target.tagName === "SELECT" ||
+					target.isContentEditable)
+			) {
+				return;
+			}
+
+			const key = event.key.toLowerCase();
+
+			if (key === " " || key === "enter") {
+				if (target?.tagName === "BUTTON") return;
+				event.preventDefault();
+				if (gameState.phase === "setup") {
+					startSession();
+				} else if (
+					gameState.phase === "playing" &&
+					decks.A.isPlaying &&
+					decks.B.isPlaying
+				) {
+					scoreCurrentMatch();
+				} else if (gameState.phase === "finished") {
+					resetSession();
+				}
+				return;
+			}
+
+			if (gameState.phase !== "playing") return;
+
+			if (key === "q") {
+				if (decks.A.isPlaying) decks.A.stop();
+				else void decks.A.start();
+			} else if (key === "a") {
+				void decks.A.start();
+			} else if (key === "z" && decks.A.isPlaying) {
+				decks.A.nudge(-0.02);
+			} else if (key === "x" && decks.A.isPlaying) {
+				decks.A.nudge(0.02);
+			} else if (key === "p") {
+				if (decks.B.isPlaying) decks.B.stop();
+				else void decks.B.start();
+			} else if (key === "l") {
+				void decks.B.start();
+			} else if (
+				(key === "," || event.key === "ArrowLeft") &&
+				decks.B.isPlaying
+			) {
+				event.preventDefault();
+				decks.B.nudge(-0.02);
+			} else if (
+				(key === "." || event.key === "ArrowRight") &&
+				decks.B.isPlaying
+			) {
+				event.preventDefault();
+				decks.B.nudge(0.02);
+			} else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+				event.preventDefault();
+				const step = event.shiftKey ? 0.5 : 0.1;
+				const delta = event.key === "ArrowUp" ? step : -step;
+				const next = Math.max(
+					-gameState.maxBpmVariation,
+					Math.min(
+						gameState.maxBpmVariation,
+						Math.round((deckB.tempoOffset + delta) * 10) / 10,
+					),
+				);
+				updateDeck("B", { tempoOffset: next });
+			} else if (key === "b") {
+				updateDeck("B", { lowKill: !deckB.lowKill });
+			}
+		};
+
+		window.addEventListener("keydown", onKeyDown);
+		return () => window.removeEventListener("keydown", onKeyDown);
+	}, [
+		deckB.lowKill,
+		deckB.tempoOffset,
+		decks.A,
+		decks.B,
+		gameState.maxBpmVariation,
+		gameState.phase,
+		resetSession,
+		scoreCurrentMatch,
+		startSession,
+		updateDeck,
+	]);
 
 	const applyCrossfader = (
 		deckAVolume: number,
@@ -269,6 +673,19 @@ export const BeatmatchApp: React.FC = () => {
 			? Math.max(4, Math.min(96, 50 - (gameState.signedAlignmentMs / 120) * 46))
 			: 50;
 
+	const remainingSec =
+		gameState.timeLimitSec !== null
+			? Math.max(0, gameState.timeLimitSec - liveElapsedSec)
+			: null;
+
+	const endlessAverageScore =
+		gameState.setRounds.length > 0
+			? Math.round(
+					gameState.setRounds.reduce((sum, r) => sum + r.score, 0) /
+						gameState.setRounds.length,
+				)
+			: null;
+
 	return (
 		<div className="min-h-screen px-4 py-5 sm:px-6">
 			<div className="mx-auto flex max-w-6xl flex-col gap-5">
@@ -279,7 +696,7 @@ export const BeatmatchApp: React.FC = () => {
 							BM
 						</div>
 						<div>
-							<div className="flex items-center gap-2">
+							<div className="flex flex-wrap items-center gap-2">
 								<h1 className="text-base font-bold tracking-tight text-foreground sm:text-lg">
 									Beatmatch Mastery
 								</h1>
@@ -296,9 +713,26 @@ export const BeatmatchApp: React.FC = () => {
 									{gameState.phase === "setup"
 										? "Ready"
 										: gameState.phase === "playing"
-											? "Live"
+											? gameState.sessionMode === "endless"
+												? `Set · Track #${gameState.setRounds.length + 1}`
+												: "Live"
 											: "Scored"}
 								</span>
+								{gameState.phase === "playing" && (
+									<span
+										className={cn(
+											"inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[11px] tabular-nums",
+											remainingSec !== null && remainingSec <= 10
+												? "bg-destructive/20 text-red-200 ring-1 ring-destructive/50"
+												: "bg-white/[0.05] text-foreground/80",
+										)}
+									>
+										<Clock className="h-3 w-3" />
+										{remainingSec !== null
+											? formatDuration(remainingSec)
+											: formatDuration(liveElapsedSec)}
+									</span>
+								)}
 							</div>
 							<p className="text-xs text-muted-foreground">
 								{gameState.phase === "setup"
@@ -309,6 +743,17 @@ export const BeatmatchApp: React.FC = () => {
 					</div>
 
 					<div className="flex items-center gap-2">
+						<button
+							type="button"
+							aria-expanded={showShortcuts}
+							onClick={() => setShowShortcuts((prev) => !prev)}
+							title="Keyboard shortcuts"
+							className="inline-flex h-10 items-center gap-1.5 rounded-md border border-white/10 bg-[#15181e] px-3 font-mono text-xs text-muted-foreground transition-colors hover:border-white/20 hover:text-foreground"
+						>
+							<Keyboard className="h-3.5 w-3.5" />
+							<span className="hidden sm:inline">Keys</span>
+						</button>
+
 						{gameState.phase === "setup" && (
 							<Button onClick={startSession} size="default" className="px-5">
 								<Play className="h-4 w-4 fill-current" />
@@ -316,18 +761,43 @@ export const BeatmatchApp: React.FC = () => {
 							</Button>
 						)}
 
-						{gameState.phase === "playing" && (
-							<Button
-								onClick={finishSession}
-								disabled={!decks.A.isPlaying || !decks.B.isPlaying}
-								variant="default"
-								size="default"
-								className="px-5"
-							>
-								<Trophy className="h-4 w-4" />
-								<span>Finish & Score</span>
-							</Button>
-						)}
+						{gameState.phase === "playing" &&
+							gameState.sessionMode === "single" && (
+								<Button
+									onClick={scoreCurrentMatch}
+									disabled={!decks.A.isPlaying || !decks.B.isPlaying}
+									variant="default"
+									size="default"
+									className="px-5"
+								>
+									<Trophy className="h-4 w-4" />
+									<span>Finish & Score</span>
+								</Button>
+							)}
+
+						{gameState.phase === "playing" &&
+							gameState.sessionMode === "endless" && (
+								<>
+									<Button
+										onClick={scoreCurrentMatch}
+										disabled={!decks.A.isPlaying || !decks.B.isPlaying}
+										variant="default"
+										size="default"
+										className="px-4"
+									>
+										<Trophy className="h-4 w-4" />
+										<span>Score & Next</span>
+									</Button>
+									<Button
+										onClick={endEndlessSet}
+										variant="outline"
+										size="default"
+									>
+										<Square className="h-3.5 w-3.5" />
+										<span>End Set</span>
+									</Button>
+								</>
+							)}
 
 						{gameState.phase === "finished" && (
 							<Button
@@ -343,6 +813,24 @@ export const BeatmatchApp: React.FC = () => {
 					</div>
 				</header>
 
+				{/* Collapsible Keyboard Shortcuts Legend */}
+				{showShortcuts && (
+					<div className="flex flex-wrap items-center gap-x-5 gap-y-2 rounded-xl border border-white/[0.08] bg-[#12141a] px-4 py-3 font-mono text-[11px] text-muted-foreground">
+						<span>
+							<strong className="text-primary">Deck A:</strong> Q Play · A Cue ·
+							Z/X Nudge
+						</span>
+						<span>
+							<strong className="text-accent">Deck B:</strong> P Play · L Cue ·
+							←/→ Nudge · ↑/↓ Pitch (Shift ±0.5) · B Low Kill
+						</span>
+						<span>
+							<strong className="text-foreground">Session:</strong> Space /
+							Enter
+						</span>
+					</div>
+				)}
+
 				{(decks.A.error || decks.B.error) && (
 					<Alert variant="destructive">
 						<AlertDescription>
@@ -353,250 +841,395 @@ export const BeatmatchApp: React.FC = () => {
 
 				{/* Setup Console */}
 				{gameState.phase === "setup" && (
-					<section
-						aria-label="Session setup"
-						className="hardware-panel rounded-xl border border-white/[0.08] p-5 sm:p-6"
-					>
-						<div className="grid gap-6 lg:grid-cols-12">
-							{/* Left: Visual Beat Pattern Selector */}
-							<div className="space-y-3 lg:col-span-7">
-								<div className="flex items-center justify-between">
-									<span className="hardware-label">Beat Pattern</span>
-									<span className="font-mono text-[11px] text-muted-foreground">
-										16-step · 4/4
+					<div className="space-y-4">
+						{/* Persistent Stats Strip (when user has history) */}
+						{stats.totalRounds > 0 && (
+							<div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-card/80 px-4 py-2.5">
+								<div className="flex flex-wrap items-center gap-x-5 gap-y-1 font-mono text-xs">
+									<span className="inline-flex items-center gap-1.5 text-primary">
+										<Flame className="h-3.5 w-3.5" />
+										Streak: <strong>{stats.currentStreak}</strong>{" "}
+										<span className="text-muted-foreground">
+											(best {stats.bestStreak})
+										</span>
 									</span>
+									<span className="text-muted-foreground">
+										Rounds:{" "}
+										<strong className="text-foreground">
+											{stats.totalRounds}
+										</strong>
+									</span>
+									<span className="text-muted-foreground">
+										Avg:{" "}
+										<strong className="text-foreground">
+											{Math.round(stats.avgAlignmentMs)} ms
+										</strong>
+									</span>
+									{stats.bestAlignmentMs !== null && (
+										<span className="text-muted-foreground">
+											Best:{" "}
+											<strong className="text-emerald-400">
+												{Math.round(stats.bestAlignmentMs)} ms
+											</strong>
+										</span>
+									)}
+								</div>
+								<button
+									type="button"
+									onClick={() => setStats(clearStats())}
+									className="font-mono text-[11px] text-muted-foreground transition-colors hover:text-foreground"
+								>
+									Reset stats
+								</button>
+							</div>
+						)}
+
+						<section
+							aria-label="Session setup"
+							className="hardware-panel rounded-xl border border-white/[0.08] p-5 sm:p-6"
+						>
+							{/* Difficulty Presets + Session Mode */}
+							<div className="mb-5 flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] pb-4">
+								<div className="flex flex-wrap items-center gap-2">
+									<span className="hardware-label mr-1">Preset</span>
+									{DIFFICULTY_PRESETS.map((preset) => (
+										<button
+											key={preset.id}
+											type="button"
+											onClick={() => applyPreset(preset)}
+											title={preset.description}
+											className="rounded-md border border-white/10 bg-[#101217] px-2.5 py-1 text-xs font-medium text-foreground/85 transition-colors hover:border-primary/50 hover:text-primary"
+										>
+											{preset.label}
+										</button>
+									))}
 								</div>
 
-								<div className="grid gap-2.5 sm:grid-cols-2">
-									{BEAT_PATTERNS.map((pattern) => {
-										const isSelected =
-											gameState.selectedPattern.id === pattern.id;
-										return (
-											<button
-												key={pattern.id}
-												type="button"
-												aria-pressed={isSelected}
-												onClick={() =>
-													setGameState((prev) => ({
-														...prev,
-														selectedPattern: pattern,
-													}))
-												}
-												className={cn(
-													"flex flex-col justify-between gap-3 rounded-lg border p-3.5 text-left transition-all",
-													isSelected
-														? "border-primary/60 bg-primary/[0.07] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
-														: "border-white/[0.07] bg-[#101217] hover:border-white/15 hover:bg-[#14171e]",
-												)}
-											>
-												<div className="flex items-start justify-between gap-2">
-													<div>
-														<div className="text-sm font-semibold text-foreground">
-															{pattern.name}
-														</div>
-														<div className="mt-0.5 text-xs text-muted-foreground">
-															{pattern.description}
-														</div>
-													</div>
-													{isSelected && (
-														<CheckCircle2 className="h-4 w-4 shrink-0 text-primary" />
-													)}
-												</div>
-
-												{/* Mini 16-step pattern preview */}
-												<div className="grid grid-cols-16 gap-0.5">
-													{pattern.pattern.map((beat, idx) => (
-														<span
-															// biome-ignore lint/suspicious/noArrayIndexKey: Fixed 16-step preview
-															key={idx}
-															className={cn(
-																"h-2 rounded-[1px]",
-																beat
-																	? isSelected
-																		? "bg-primary"
-																		: "bg-foreground/60"
-																	: idx % 4 === 0
-																		? "bg-white/12"
-																		: "bg-white/[0.04]",
-															)}
-														/>
-													))}
-												</div>
-											</button>
-										);
-									})}
+								<div className="flex items-center gap-1 rounded-lg border border-white/[0.08] bg-[#0e1014] p-0.5">
+									<button
+										type="button"
+										aria-pressed={gameState.sessionMode === "single"}
+										onClick={() =>
+											setGameState((prev) => ({
+												...prev,
+												sessionMode: "single",
+											}))
+										}
+										className={cn(
+											"rounded-md px-2.5 py-1 font-mono text-[11px] font-medium transition-colors",
+											gameState.sessionMode === "single"
+												? "bg-primary/20 text-primary"
+												: "text-muted-foreground hover:text-foreground",
+										)}
+									>
+										Single Round
+									</button>
+									<button
+										type="button"
+										aria-pressed={gameState.sessionMode === "endless"}
+										onClick={() =>
+											setGameState((prev) => ({
+												...prev,
+												sessionMode: "endless",
+											}))
+										}
+										className={cn(
+											"inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-mono text-[11px] font-medium transition-colors",
+											gameState.sessionMode === "endless"
+												? "bg-accent/20 text-accent"
+												: "text-muted-foreground hover:text-foreground",
+										)}
+									>
+										<Repeat className="h-3 w-3" />
+										Endless Set
+									</button>
 								</div>
 							</div>
 
-							{/* Right: Tempo, Range & Practice Options */}
-							<div className="flex flex-col justify-between gap-5 border-t border-white/[0.06] pt-5 lg:col-span-5 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-6">
-								{/* Base Tempo */}
-								<div className="space-y-2.5">
+							<div className="grid gap-6 lg:grid-cols-12">
+								{/* Left: Visual Beat Pattern Selector */}
+								<div className="space-y-3 lg:col-span-7">
 									<div className="flex items-center justify-between">
-										<label htmlFor="base-tempo" className="hardware-label">
-											Base Tempo
-										</label>
+										<span className="hardware-label">Beat Pattern</span>
 										<span className="font-mono text-[11px] text-muted-foreground">
-											60–200 BPM
+											16-step · 4/4
 										</span>
 									</div>
 
-									<div className="relative">
-										<Input
-											id="base-tempo"
-											type="number"
-											min="60"
-											max="200"
-											step="0.1"
-											value={deckA.tempo === 0 ? "" : deckA.tempo}
-											onChange={(e) => {
-												const value = e.target.value;
-												if (value === "") {
-													updateDeck("A", { tempo: 0 });
-													return;
-												}
-												const tempo = parseFloat(value);
-												if (!Number.isNaN(tempo)) {
-													updateDeck("A", { tempo });
-												}
-											}}
-											onBlur={(e) => {
-												const tempo = parseFloat(e.target.value);
-												if (
-													Number.isNaN(tempo) ||
-													tempo < 60 ||
-													tempo > 200 ||
-													e.target.value === ""
-												) {
-													updateDeck("A", { tempo: 120 });
-												}
-											}}
-											placeholder="120"
-											className="h-11 bg-[#0b0c0f] pr-14 font-mono text-lg font-semibold tabular-nums"
-										/>
-										<span className="pointer-events-none absolute inset-y-0 right-3 flex items-center font-mono text-xs text-muted-foreground">
-											BPM
-										</span>
-									</div>
+									<div className="grid gap-2.5 sm:grid-cols-2">
+										{BEAT_PATTERNS.map((pattern) => {
+											const isSelected =
+												gameState.selectedPattern.id === pattern.id;
+											return (
+												<button
+													key={pattern.id}
+													type="button"
+													aria-pressed={isSelected}
+													onClick={() =>
+														setGameState((prev) => ({
+															...prev,
+															selectedPattern: pattern,
+														}))
+													}
+													className={cn(
+														"flex flex-col justify-between gap-3 rounded-lg border p-3.5 text-left transition-all",
+														isSelected
+															? "border-primary/60 bg-primary/[0.07] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
+															: "border-white/[0.07] bg-[#101217] hover:border-white/15 hover:bg-[#14171e]",
+													)}
+												>
+													<div className="flex items-start justify-between gap-2">
+														<div>
+															<div className="text-sm font-semibold text-foreground">
+																{pattern.name}
+															</div>
+															<div className="mt-0.5 text-xs text-muted-foreground">
+																{pattern.description}
+															</div>
+														</div>
+														{isSelected && (
+															<CheckCircle2 className="h-4 w-4 shrink-0 text-primary" />
+														)}
+													</div>
 
-									<div className="grid grid-cols-4 gap-1.5">
-										{TEMPO_PRESETS.map((preset) => (
-											<button
-												key={preset.bpm}
-												type="button"
-												onClick={() => updateDeck("A", { tempo: preset.bpm })}
-												className={cn(
-													"rounded-md border px-2 py-1.5 text-center transition-colors",
-													deckA.tempo === preset.bpm
-														? "border-primary/50 bg-primary/15 text-primary"
-														: "border-white/[0.07] bg-[#101217] text-muted-foreground hover:border-white/15 hover:text-foreground",
-												)}
-											>
-												<div className="font-mono text-xs font-semibold">
-													{preset.bpm}
-												</div>
-												<div className="text-[10px] opacity-75">
-													{preset.label}
-												</div>
-											</button>
-										))}
+													{/* Mini 16-step pattern preview */}
+													<div className="grid grid-cols-16 gap-0.5">
+														{pattern.pattern.map((beat, idx) => (
+															<span
+																// biome-ignore lint/suspicious/noArrayIndexKey: Fixed 16-step preview
+																key={idx}
+																className={cn(
+																	"h-2 rounded-[1px]",
+																	beat
+																		? isSelected
+																			? "bg-primary"
+																			: "bg-foreground/60"
+																		: idx % 4 === 0
+																			? "bg-white/12"
+																			: "bg-white/[0.04]",
+																)}
+															/>
+														))}
+													</div>
+												</button>
+											);
+										})}
 									</div>
 								</div>
 
-								{/* Pitch Fader Range */}
-								<div className="space-y-2">
-									<div className="flex items-center justify-between">
-										<span className="hardware-label">Pitch Range</span>
-										<span className="font-mono text-xs text-foreground/80">
-											±{gameState.maxBpmVariation} BPM
-										</span>
+								{/* Right: Tempo, Range, Timer & Practice Options */}
+								<div className="flex flex-col justify-between gap-4 border-t border-white/[0.06] pt-5 lg:col-span-5 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-6">
+									{/* Base Tempo */}
+									<div className="space-y-2">
+										<div className="flex items-center justify-between">
+											<label htmlFor="base-tempo" className="hardware-label">
+												Base Tempo
+											</label>
+											<span className="font-mono text-[11px] text-muted-foreground">
+												60–200 BPM
+											</span>
+										</div>
+
+										<div className="relative">
+											<Input
+												id="base-tempo"
+												type="number"
+												min="60"
+												max="200"
+												step="0.1"
+												value={deckA.tempo === 0 ? "" : deckA.tempo}
+												onChange={(e) => {
+													const value = e.target.value;
+													if (value === "") {
+														updateDeck("A", { tempo: 0 });
+														return;
+													}
+													const tempo = parseFloat(value);
+													if (!Number.isNaN(tempo)) {
+														updateDeck("A", { tempo });
+													}
+												}}
+												onBlur={(e) => {
+													const tempo = parseFloat(e.target.value);
+													if (
+														Number.isNaN(tempo) ||
+														tempo < 60 ||
+														tempo > 200 ||
+														e.target.value === ""
+													) {
+														updateDeck("A", { tempo: 120 });
+													}
+												}}
+												placeholder="120"
+												className="h-11 bg-[#0b0c0f] pr-14 font-mono text-lg font-semibold tabular-nums"
+											/>
+											<span className="pointer-events-none absolute inset-y-0 right-3 flex items-center font-mono text-xs text-muted-foreground">
+												BPM
+											</span>
+										</div>
+
+										<div className="grid grid-cols-4 gap-1.5">
+											{TEMPO_PRESETS.map((preset) => (
+												<button
+													key={preset.bpm}
+													type="button"
+													onClick={() => updateDeck("A", { tempo: preset.bpm })}
+													className={cn(
+														"rounded-md border px-2 py-1.5 text-center transition-colors",
+														deckA.tempo === preset.bpm
+															? "border-primary/50 bg-primary/15 text-primary"
+															: "border-white/[0.07] bg-[#101217] text-muted-foreground hover:border-white/15 hover:text-foreground",
+													)}
+												>
+													<div className="font-mono text-xs font-semibold">
+														{preset.bpm}
+													</div>
+													<div className="text-[10px] opacity-75">
+														{preset.label}
+													</div>
+												</button>
+											))}
+										</div>
 									</div>
-									<div className="grid grid-cols-6 gap-1.5">
-										{VARIATION_OPTIONS.map((bpm) => (
-											<button
-												key={bpm}
-												type="button"
-												onClick={() =>
+
+									{/* Pitch Fader Range & Mix-Out Timer */}
+									<div className="grid grid-cols-2 gap-3">
+										<div className="space-y-1.5">
+											<span className="hardware-label block">Pitch Range</span>
+											<div className="grid grid-cols-3 gap-1">
+												{VARIATION_OPTIONS.map((bpm) => (
+													<button
+														key={bpm}
+														type="button"
+														onClick={() =>
+															setGameState((prev) => ({
+																...prev,
+																maxBpmVariation: bpm,
+															}))
+														}
+														className={cn(
+															"rounded border py-1 font-mono text-[11px] font-medium transition-colors",
+															gameState.maxBpmVariation === bpm
+																? "border-primary/60 bg-primary/15 text-primary"
+																: "border-white/[0.07] bg-[#101217] text-muted-foreground hover:border-white/15 hover:text-foreground",
+														)}
+													>
+														±{bpm}
+													</button>
+												))}
+											</div>
+										</div>
+
+										<div className="space-y-1.5">
+											<span className="hardware-label block">
+												Mix-Out Timer
+											</span>
+											<div className="grid grid-cols-3 gap-1">
+												{TIME_LIMIT_OPTIONS.map((opt) => (
+													<button
+														key={opt.label}
+														type="button"
+														onClick={() =>
+															setGameState((prev) => ({
+																...prev,
+																timeLimitSec: opt.value,
+															}))
+														}
+														className={cn(
+															"rounded border py-1 font-mono text-[11px] font-medium transition-colors",
+															gameState.timeLimitSec === opt.value
+																? "border-primary/60 bg-primary/15 text-primary"
+																: "border-white/[0.07] bg-[#101217] text-muted-foreground hover:border-white/15 hover:text-foreground",
+														)}
+													>
+														{opt.label}
+													</button>
+												))}
+											</div>
+										</div>
+									</div>
+
+									{/* Practice Toggles */}
+									<div className="space-y-1.5">
+										<label className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-white/[0.07] bg-[#101217] px-3 py-2 transition-colors hover:border-white/15">
+											<div className="flex items-center gap-2">
+												<Ear className="h-3.5 w-3.5 shrink-0 text-primary" />
+												<span className="text-xs font-medium text-foreground">
+													Hide timing indicators during practice
+												</span>
+											</div>
+											<input
+												type="checkbox"
+												checked={gameState.earTraining}
+												onChange={(event) => {
+													const earTraining = event.target.checked;
+													setGameState((prev) => ({ ...prev, earTraining }));
+												}}
+												className="h-4 w-4 accent-amber-500"
+											/>
+										</label>
+
+										<label className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-white/[0.07] bg-[#101217] px-3 py-2 transition-colors hover:border-white/15">
+											<div className="flex items-center gap-2">
+												<Headphones className="h-3.5 w-3.5 shrink-0 text-accent" />
+												<span className="text-xs font-medium text-foreground">
+													Split Cue headphones (Deck A left / Deck B right)
+												</span>
+											</div>
+											<input
+												type="checkbox"
+												checked={gameState.splitCue}
+												onChange={(event) => {
+													const splitCue = event.target.checked;
+													setGameState((prev) => ({ ...prev, splitCue }));
+												}}
+												className="h-4 w-4 accent-sky-400"
+											/>
+										</label>
+
+										<label className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-white/[0.07] bg-[#101217] px-3 py-2 transition-colors hover:border-white/15">
+											<div className="flex items-center gap-2">
+												<Shuffle className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+												<span className="text-xs font-medium text-foreground">
+													Different groove on Deck B
+												</span>
+											</div>
+											<input
+												type="checkbox"
+												checked={gameState.independentPatterns}
+												onChange={(event) => {
+													const independentPatterns = event.target.checked;
 													setGameState((prev) => ({
 														...prev,
-														maxBpmVariation: bpm,
-													}))
-												}
-												className={cn(
-													"rounded-md border py-1.5 font-mono text-xs font-medium transition-colors",
-													gameState.maxBpmVariation === bpm
-														? "border-primary/60 bg-primary/15 text-primary"
-														: "border-white/[0.07] bg-[#101217] text-muted-foreground hover:border-white/15 hover:text-foreground",
-												)}
-											>
-												±{bpm}
-											</button>
-										))}
+														independentPatterns,
+													}));
+												}}
+												className="h-4 w-4 accent-amber-500"
+											/>
+										</label>
+
+										<label className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-white/[0.07] bg-[#101217] px-3 py-2 transition-colors hover:border-white/15">
+											<div className="flex items-center gap-2">
+												<Lock className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+												<span className="text-xs font-medium text-foreground">
+													Hold-to-Lock auto-score (hands-free 2 bars)
+												</span>
+											</div>
+											<input
+												type="checkbox"
+												checked={gameState.autoLock}
+												onChange={(event) => {
+													const autoLock = event.target.checked;
+													setGameState((prev) => ({ ...prev, autoLock }));
+												}}
+												className="h-4 w-4 accent-emerald-500"
+											/>
+										</label>
 									</div>
 								</div>
-
-								{/* Practice Toggles */}
-								<div className="space-y-2">
-									<label className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-white/[0.07] bg-[#101217] px-3.5 py-2.5 transition-colors hover:border-white/15">
-										<div className="flex items-center gap-2.5">
-											<Ear className="h-4 w-4 shrink-0 text-primary" />
-											<span className="text-xs font-medium text-foreground">
-												Hide timing indicators during practice
-											</span>
-										</div>
-										<input
-											type="checkbox"
-											checked={gameState.earTraining}
-											onChange={(event) => {
-												const earTraining = event.target.checked;
-												setGameState((prev) => ({ ...prev, earTraining }));
-											}}
-											className="h-4 w-4 accent-amber-500"
-										/>
-									</label>
-
-									<label className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-white/[0.07] bg-[#101217] px-3.5 py-2.5 transition-colors hover:border-white/15">
-										<div className="flex items-center gap-2.5">
-											<Headphones className="h-4 w-4 shrink-0 text-accent" />
-											<span className="text-xs font-medium text-foreground">
-												Split Cue headphones (Deck A left / Deck B right)
-											</span>
-										</div>
-										<input
-											type="checkbox"
-											checked={gameState.splitCue}
-											onChange={(event) => {
-												const splitCue = event.target.checked;
-												setGameState((prev) => ({ ...prev, splitCue }));
-											}}
-											className="h-4 w-4 accent-sky-400"
-										/>
-									</label>
-
-									<label className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-white/[0.07] bg-[#101217] px-3.5 py-2.5 transition-colors hover:border-white/15">
-										<div className="flex items-center gap-2.5">
-											<Shuffle className="h-4 w-4 shrink-0 text-muted-foreground" />
-											<span className="text-xs font-medium text-foreground">
-												Different groove on Deck B
-											</span>
-										</div>
-										<input
-											type="checkbox"
-											checked={gameState.independentPatterns}
-											onChange={(event) => {
-												const independentPatterns = event.target.checked;
-												setGameState((prev) => ({
-													...prev,
-													independentPatterns,
-												}));
-											}}
-											className="h-4 w-4 accent-amber-500"
-										/>
-									</label>
-								</div>
 							</div>
-						</div>
-					</section>
+						</section>
+					</div>
 				)}
 
 				{/* Results Scoreboard */}
@@ -610,20 +1243,28 @@ export const BeatmatchApp: React.FC = () => {
 						>
 							<div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] pb-4">
 								<div>
-									<span className="hardware-label">Session Readout</span>
+									<span className="hardware-label">
+										{gameState.sessionMode === "endless" &&
+										gameState.setRounds.length > 0
+											? `Endless Set Summary · ${gameState.setRounds.length} Tracks`
+											: `Session Readout · ${formatDuration(gameState.elapsedSec)}`}
+									</span>
 									<h2 className="mt-0.5 text-lg font-bold tracking-tight">
 										Beatmatch Results
 									</h2>
 									<p className="mt-0.5 text-xs text-muted-foreground">
-										{formatDirectionalFeedback(
-											signedTempoDifference,
-											gameState.signedAlignmentMs,
-										)}
+										{gameState.sessionMode === "endless" &&
+										endlessAverageScore !== null
+											? `Average match score across ${gameState.setRounds.length} transitions: ${endlessAverageScore}%`
+											: formatDirectionalFeedback(
+													signedTempoDifference,
+													gameState.signedAlignmentMs,
+												)}
 									</p>
 								</div>
 								<div className="flex items-center gap-2.5">
 									<span className="font-mono text-2xl font-bold tabular-nums text-foreground">
-										{scoreResult.score}%
+										{endlessAverageScore ?? scoreResult.score}%
 									</span>
 									<span
 										className={cn(
@@ -689,10 +1330,10 @@ export const BeatmatchApp: React.FC = () => {
 									<span>Phase Offset (Deck A = 0 ms)</span>
 									<span>Deck B Late →</span>
 								</div>
-								<div className="relative h-7 rounded bg-[#0a0b0e] border border-white/[0.05]">
+								<div className="relative h-7 rounded border border-white/[0.05] bg-[#0a0b0e]">
 									{/* ±25ms target lock zone */}
 									<div
-										className="absolute inset-y-0 left-1/2 -translate-x-1/2 bg-emerald-500/15 border-x border-emerald-500/35"
+										className="absolute inset-y-0 left-1/2 -translate-x-1/2 border-x border-emerald-500/35 bg-emerald-500/15"
 										style={{ width: "19%" }}
 										aria-hidden="true"
 									/>
@@ -708,7 +1349,7 @@ export const BeatmatchApp: React.FC = () => {
 										title={`Deck B (${Math.round(gameState.alignmentMs)} ms)`}
 									/>
 								</div>
-								<div className="mt-1.5 flex items-center justify-between text-[10px] font-mono text-muted-foreground/75">
+								<div className="mt-1.5 flex items-center justify-between font-mono text-[10px] text-muted-foreground/75">
 									<span>-120 ms</span>
 									<span className="flex items-center gap-3">
 										<span className="inline-flex items-center gap-1">
@@ -784,13 +1425,19 @@ export const BeatmatchApp: React.FC = () => {
 						{gameState.phase === "playing" && (
 							<div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/[0.06] bg-white/[0.02] px-3.5 py-2 text-xs text-muted-foreground">
 								<span>
-									Play both decks, match their speed, then nudge the beats into
-									alignment. Keep both playing when you score.
+									Play both decks, match their speed, then drag the platter or
+									nudge into phase.
 								</span>
-								<span className="font-mono text-[11px] text-foreground/70">
-									{decks.A.isPlaying && decks.B.isPlaying
-										? "Ready to score"
-										: "Start both decks to unlock scoring"}
+								<span className="font-mono text-[11px] text-foreground/75">
+									{gameState.autoLock &&
+									!gameState.earTraining &&
+									lockProgress > 0
+										? `Locking · ${Math.round(lockProgress)}%`
+										: gameState.autoLock
+											? "Hold locked for 2 bars to auto-score"
+											: decks.A.isPlaying && decks.B.isPlaying
+												? "Ready to score"
+												: "Start both decks to unlock scoring"}
 								</span>
 							</div>
 						)}
@@ -811,6 +1458,7 @@ export const BeatmatchApp: React.FC = () => {
 										tempo={gameState.decks[deckId].tempo}
 										tempoOffset={gameState.decks[deckId].tempoOffset}
 										volume={gameState.decks[deckId].volume}
+										lowKill={gameState.decks[deckId].lowKill}
 										currentBeat={decks[deckId].currentBeat}
 										showTiming={
 											gameState.phase !== "playing" || !gameState.earTraining
@@ -827,6 +1475,11 @@ export const BeatmatchApp: React.FC = () => {
 											updateDeck(deckId, { tempoOffset })
 										}
 										onVolumeChange={(volume) => updateDeck(deckId, { volume })}
+										onLowKillToggle={() =>
+											updateDeck(deckId, {
+												lowKill: !gameState.decks[deckId].lowKill,
+											})
+										}
 									/>
 								);
 							})}

@@ -8,9 +8,11 @@ import {
 	Plus,
 	RotateCcw,
 	SkipBack,
+	SlidersVertical,
 	Volume2,
 } from "lucide-react";
 import type React from "react";
+import { useRef, useState } from "react";
 import type { Beat } from "@/components/audio/AudioEngine";
 import { OffsetSlider } from "@/components/ui/offset-slider";
 import { Slider } from "@/components/ui/slider";
@@ -26,6 +28,7 @@ interface DeckProps {
 	tempo: number;
 	tempoOffset: number;
 	volume: number;
+	lowKill?: boolean;
 	currentBeat: number;
 	showTiming: boolean;
 	onNudge: (seconds: number) => void;
@@ -37,6 +40,7 @@ interface DeckProps {
 	onStop: () => void;
 	onTempoOffsetChange: (offset: number) => void;
 	onVolumeChange: (volume: number) => void;
+	onLowKillToggle?: () => void;
 }
 
 const formatSignedOffset = (value: number) => {
@@ -68,6 +72,7 @@ export const Deck: React.FC<DeckProps> = ({
 	tempo,
 	tempoOffset,
 	volume,
+	lowKill = false,
 	currentBeat,
 	showTiming,
 	onNudge,
@@ -79,9 +84,12 @@ export const Deck: React.FC<DeckProps> = ({
 	onStop,
 	onTempoOffsetChange,
 	onVolumeChange,
+	onLowKillToggle,
 }) => {
 	const isDeckA = deckId === "A";
 	const accent = isDeckA ? "amber" : "ice";
+	const dragLastX = useRef<number | null>(null);
+	const [isScrubbing, setIsScrubbing] = useState(false);
 
 	const adjustTempo = (delta: number) => {
 		const next = Math.max(
@@ -89,6 +97,34 @@ export const Deck: React.FC<DeckProps> = ({
 			Math.min(maxBpmVariation, Math.round((tempoOffset + delta) * 10) / 10),
 		);
 		onTempoOffsetChange(next);
+	};
+
+	const handlePlatterPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+		if (disabled || !isPlaying) return;
+		dragLastX.current = e.clientX;
+		setIsScrubbing(true);
+		e.currentTarget.setPointerCapture?.(e.pointerId);
+	};
+
+	const handlePlatterPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+		if (dragLastX.current === null || disabled || !isPlaying) return;
+		const dx = e.clientX - dragLastX.current;
+		if (Math.abs(dx) >= 4) {
+			// Dragging right pushes the platter forward (nudges earlier); dragging left pulls back (later)
+			onNudge(-dx * 0.0012);
+			dragLastX.current = e.clientX;
+		}
+	};
+
+	const handlePlatterPointerUp = () => {
+		dragLastX.current = null;
+		setIsScrubbing(false);
+	};
+
+	const handlePlatterWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+		if (disabled || !isPlaying) return;
+		e.preventDefault();
+		onNudge(e.deltaY > 0 ? 0.008 : -0.008);
 	};
 
 	const effectiveTempo = tempo + tempoOffset;
@@ -244,7 +280,7 @@ export const Deck: React.FC<DeckProps> = ({
 				</div>
 			</div>
 
-			{/* Tactile Platter + Phase Nudge */}
+			{/* Interactive Tactile Platter + Phase Nudge */}
 			<div className="flex items-center justify-between gap-2 sm:gap-3">
 				<button
 					type="button"
@@ -260,16 +296,37 @@ export const Deck: React.FC<DeckProps> = ({
 					<span className="hardware-label mt-0.5 text-[9px]">Earlier</span>
 				</button>
 
-				{/* Hardware Platter */}
-				<div className="relative flex h-24 w-24 shrink-0 items-center justify-center sm:h-28 sm:w-28">
+				{/* Draggable / Scrollable Hardware Platter */}
+				<div
+					role="application"
+					aria-label={`Deck ${deckId} jog platter`}
+					title={
+						isPlaying && !disabled
+							? "Drag or scroll to nudge beat phase"
+							: `Deck ${deckId} platter`
+					}
+					onPointerDown={handlePlatterPointerDown}
+					onPointerMove={handlePlatterPointerMove}
+					onPointerUp={handlePlatterPointerUp}
+					onPointerCancel={handlePlatterPointerUp}
+					onWheel={handlePlatterWheel}
+					className={cn(
+						"relative flex h-24 w-24 shrink-0 touch-none select-none items-center justify-center sm:h-28 sm:w-28",
+						isPlaying && !disabled
+							? "cursor-grab active:cursor-grabbing"
+							: "cursor-default",
+					)}
+				>
 					<div
 						className={cn(
 							"relative flex h-full w-full items-center justify-center rounded-full border-2 bg-[radial-gradient(circle_at_35%_30%,#272b35_0%,#14161c_58%,#0b0c10_100%)] shadow-[0_6px_18px_rgba(0,0,0,0.75),inset_0_1px_1px_rgba(255,255,255,0.12)] transition-colors",
-							isPlaying
-								? isDeckA
-									? "border-primary/60"
-									: "border-accent/60"
-								: "border-white/12",
+							isScrubbing
+								? "border-white/70"
+								: isPlaying
+									? isDeckA
+										? "border-primary/60"
+										: "border-accent/60"
+									: "border-white/12",
 							jogOffset !== 0 && "animate-wiggle",
 						)}
 					>
@@ -407,16 +464,36 @@ export const Deck: React.FC<DeckProps> = ({
 				</div>
 			</div>
 
-			{/* Channel Volume */}
+			{/* Channel Volume & Low-Kill EQ */}
 			<div className="space-y-1.5">
-				<div className="flex items-center justify-between">
+				<div className="flex items-center justify-between gap-2">
 					<span className="hardware-label flex items-center gap-1.5">
 						<Volume2 className="h-3.5 w-3.5" />
 						Channel Gain
 					</span>
-					<span className="font-mono text-xs tabular-nums text-muted-foreground">
-						{Math.round(volume * 100)}%
-					</span>
+					<div className="flex items-center gap-2">
+						{onLowKillToggle && (
+							<button
+								type="button"
+								disabled={disabled}
+								aria-pressed={lowKill}
+								aria-label={`Toggle Deck ${deckId} low kill`}
+								onClick={onLowKillToggle}
+								className={cn(
+									"inline-flex items-center gap-1 rounded border px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider transition-colors disabled:pointer-events-none disabled:opacity-40",
+									lowKill
+										? "border-destructive/70 bg-destructive/20 text-red-200"
+										: "border-white/10 bg-[#15181e] text-muted-foreground hover:border-white/25 hover:text-foreground",
+								)}
+							>
+								<SlidersVertical className="h-2.5 w-2.5" />
+								Low Kill
+							</button>
+						)}
+						<span className="font-mono text-xs tabular-nums text-muted-foreground">
+							{Math.round(volume * 100)}%
+						</span>
+					</div>
 				</div>
 				<Slider
 					disabled={disabled}

@@ -182,6 +182,39 @@ describe("audio lifecycle and scheduling", () => {
 		expect(panners.at(-1)?.pan.value).toBe(-0.85);
 		engine.dispose();
 	});
+	it("routes Low-Kill high-pass filter and preserves state across stop", () => {
+		const filters: {
+			type: string;
+			frequency: { value: number; setTargetAtTime: ReturnType<typeof vi.fn> };
+			Q: { value: number };
+			connect: ReturnType<typeof vi.fn>;
+			disconnect: ReturnType<typeof vi.fn>;
+		}[] = [];
+		(context as Record<string, unknown>).createBiquadFilter = vi.fn(() => {
+			const filter = {
+				type: "lowpass",
+				frequency: { value: 350, setTargetAtTime: vi.fn() },
+				Q: { value: 1 },
+				connect: vi.fn(),
+				disconnect: vi.fn(),
+			};
+			filters.push(filter);
+			return filter;
+		});
+		const engine = new AudioEngine("B");
+		expect(filters[0].type).toBe("highpass");
+		expect(filters[0].frequency.value).toBe(10);
+		engine.setLowKill(true);
+		expect(filters[0].frequency.setTargetAtTime).toHaveBeenCalledWith(
+			280,
+			0,
+			0.015,
+		);
+		engine.stop();
+		expect(filters[0].disconnect).toHaveBeenCalled();
+		expect(filters.at(-1)?.frequency.value).toBe(280);
+		engine.dispose();
+	});
 });
 
 it("unlocks audio without starting notes", async () => {

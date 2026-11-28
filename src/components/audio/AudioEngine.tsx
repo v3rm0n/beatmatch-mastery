@@ -171,6 +171,8 @@ export class AudioEngine {
 	private pattern: Beat[] = [];
 	private timerWorker: Worker;
 	private output: GainNode;
+	private lowKillFilter: BiquadFilterNode | null = null;
+	private lowKill = false;
 	private panner: StereoPannerNode | null = null;
 	private pan = 0;
 	private playing = false;
@@ -213,6 +215,7 @@ export class AudioEngine {
 		try {
 			this.timerWorker = new Worker(workerUrl);
 		} catch (error) {
+			this.lowKillFilter?.disconnect();
 			this.output.disconnect();
 			this.panner?.disconnect();
 			void this.audioContext.close();
@@ -237,10 +240,22 @@ export class AudioEngine {
 			this.output.connect(this.audioContext.destination);
 		}
 
-		const kick = new Kick(this.audioContext, this.output);
-		const snare = new Snare(this.audioContext, this.output);
-		const hat = new Hat(this.audioContext, this.output);
-		const clap = new Clap(this.audioContext, this.output);
+		let instrumentDest: AudioNode = this.output;
+		if (typeof this.audioContext.createBiquadFilter === "function") {
+			this.lowKillFilter = this.audioContext.createBiquadFilter();
+			this.lowKillFilter.type = "highpass";
+			this.lowKillFilter.frequency.value = this.lowKill ? 280 : 10;
+			this.lowKillFilter.Q.value = Math.SQRT1_2;
+			this.lowKillFilter.connect(this.output);
+			instrumentDest = this.lowKillFilter;
+		} else {
+			this.lowKillFilter = null;
+		}
+
+		const kick = new Kick(this.audioContext, instrumentDest);
+		const snare = new Snare(this.audioContext, instrumentDest);
+		const hat = new Hat(this.audioContext, instrumentDest);
+		const clap = new Clap(this.audioContext, instrumentDest);
 
 		// Give Deck A and Deck B distinct sonic character so DJs can tell them apart by ear
 		if (this.kit === "A") {
@@ -282,6 +297,22 @@ export class AudioEngine {
 		this.pan = Math.max(-1, Math.min(1, pan));
 		if (this.panner) {
 			this.panner.pan.value = this.pan;
+		}
+	}
+
+	setLowKill(enabled: boolean) {
+		this.lowKill = enabled;
+		if (this.lowKillFilter) {
+			const targetFreq = enabled ? 280 : 10;
+			if (typeof this.lowKillFilter.frequency.setTargetAtTime === "function") {
+				this.lowKillFilter.frequency.setTargetAtTime(
+					targetFreq,
+					this.audioContext.currentTime,
+					0.015,
+				);
+			} else {
+				this.lowKillFilter.frequency.value = targetFreq;
+			}
 		}
 	}
 
@@ -397,6 +428,7 @@ export class AudioEngine {
 		this.audibleStepTime = undefined;
 		// Disconnect queued notes and tails, including when immediately cueing again.
 		const volume = this.output.gain.value;
+		this.lowKillFilter?.disconnect();
 		this.output.disconnect();
 		this.panner?.disconnect();
 		if (!this.disposed) {
@@ -543,6 +575,10 @@ export const useAudioEngine = (kit: DeckKit = "A") => {
 		),
 		setPan: useCallback(
 			(pan: number) => audioEngineRef.current?.setPan(pan),
+			[],
+		),
+		setLowKill: useCallback(
+			(enabled: boolean) => audioEngineRef.current?.setLowKill(enabled),
 			[],
 		),
 	};

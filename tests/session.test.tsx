@@ -20,6 +20,7 @@ const engines = vi.hoisted(() =>
 		setPattern: vi.fn(),
 		setVolume: vi.fn(),
 		setPan: vi.fn(),
+		setLowKill: vi.fn(),
 		isPlaying: false,
 		currentBeat: 0,
 		getBeatPhase: vi.fn<() => number | undefined>(),
@@ -136,6 +137,30 @@ it("preserves custom base tempo across rounds and routes Split Cue stereo pan", 
 			.getByRole("spinbutton", { name: "Base Tempo" })
 			.getAttribute("value"),
 	).toBe("174");
+});
+
+it("supports Low-Kill toggle, keyboard shortcuts, and Endless Set transitions", () => {
+	const view = render(<BeatmatchApp />);
+	fireEvent.click(screen.getByRole("button", { name: /Endless Set/ }));
+	fireEvent.click(screen.getByRole("button", { name: /Start Session/ }));
+
+	// Keyboard shortcut 'b' toggles Deck B Low Kill
+	fireEvent.keyDown(window, { key: "b" });
+	expect(engines[1].setLowKill).toHaveBeenLastCalledWith(true);
+
+	// Score & Next keeps Deck A running and queues next track on Deck B
+	engines[0].isPlaying = true;
+	engines[1].isPlaying = true;
+	engines[0].getBeatPhase.mockReturnValue(0.1);
+	engines[1].getBeatPhase.mockReturnValue(0.1);
+	view.rerender(<BeatmatchApp />);
+	engines[0].stop.mockClear();
+	engines[1].stop.mockClear();
+
+	fireEvent.click(screen.getByRole("button", { name: /Score & Next/ }));
+	expect(engines[0].stop).not.toHaveBeenCalled();
+	expect(engines[1].stop).toHaveBeenCalledOnce();
+	expect(screen.getByText(/Track #2/)).toBeTruthy();
 });
 
 it("unlocks both audio engines when the user starts a session", () => {
