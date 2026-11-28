@@ -138,7 +138,7 @@ export const MidiController = (props: MidiControllerProps) => {
 								</label>
 								<Select onValueChange={loadMapping} value={selectedMapping}>
 									<SelectTrigger id="midi-mapping">
-										<SelectValue placeholder="Choose the device type" />
+										<SelectValue placeholder="Choose a controller mapping" />
 									</SelectTrigger>
 									<SelectContent>
 										{midiMappings.map((mapping) => (
@@ -151,6 +151,10 @@ export const MidiController = (props: MidiControllerProps) => {
 										))}
 									</SelectContent>
 								</Select>
+								<p className="text-xs text-muted-foreground">
+									Listed mappings pass an automated load check. Hardware
+									behavior varies by controller.
+								</p>
 							</div>
 						)}
 

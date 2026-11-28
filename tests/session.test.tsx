@@ -21,6 +21,8 @@ const engines = vi.hoisted(() =>
 		setVolume: vi.fn(),
 		isPlaying: false,
 		currentBeat: 0,
+		getBeatPhase: vi.fn<() => number | undefined>(),
+		nudge: vi.fn(),
 	})),
 );
 let callbacks: MidiControllerCallbacks;
@@ -36,7 +38,12 @@ vi.mock("@/components/audio/AudioEngine", async (importOriginal) => {
 	let index = 0;
 	return { ...original, useAudioEngine: () => engines[index++ % 2] };
 });
-beforeEach(() =>
+beforeEach(() => {
+	for (const engine of engines) {
+		engine.isPlaying = false;
+		engine.start.mockClear();
+		engine.getBeatPhase.mockReset();
+	}
 	vi.stubGlobal(
 		"ResizeObserver",
 		class {
@@ -44,8 +51,8 @@ beforeEach(() =>
 			unobserve() {}
 			disconnect() {}
 		},
-	),
-);
+	);
+});
 afterEach(() => {
 	cleanup();
 	vi.unstubAllGlobals();
@@ -64,16 +71,33 @@ it.each([60, 61, 79, 120, 181, 199, 200])(
 );
 
 it("blocks MIDI transport outside a session and freezes scored results", () => {
-	render(<BeatmatchApp />);
+	vi.spyOn(Math, "random").mockReturnValue(0.5);
+	const view = render(<BeatmatchApp />);
 	callbacks.onPlay("A");
 	expect(engines[0].start).not.toHaveBeenCalled();
 	fireEvent.click(screen.getByRole("button", { name: /Start Session/ }));
 	callbacks.onPlay("A");
 	expect(engines[0].start).toHaveBeenCalledOnce();
-	fireEvent.click(screen.getByRole("button", { name: /Finish & Score/ }));
-	const before = screen.getByText(/Difference:/).textContent;
+	const finish = screen.getByRole<HTMLButtonElement>("button", {
+		name: /Finish & Score/,
+	});
+	expect(finish.disabled).toBe(true);
+	engines[0].isPlaying = true;
+	engines[1].isPlaying = true;
+	engines[0].getBeatPhase.mockReturnValue(0);
+	engines[1].getBeatPhase.mockReturnValue(0.5);
+	view.rerender(<BeatmatchApp />);
+	fireEvent.click(screen.getByRole("button", { name: "Nudge Deck B earlier" }));
+	expect(engines[1].nudge).toHaveBeenLastCalledWith(-0.02);
+	// The transport mock does not update playback state when stopped.
+	engines[0].isPlaying = false;
+	engines[1].isPlaying = false;
+	fireEvent.click(finish);
+	expect(screen.getByText("250 ms")).toBeTruthy();
+	expect(screen.getByText("Tempo difference: 0.00 BPM")).toBeTruthy();
+	const before = screen.getByText(/Tempo difference:/).textContent;
 	act(() => callbacks.onRateChange("B", 1));
-	expect(screen.getByText(/Difference:/).textContent).toBe(before);
+	expect(screen.getByText(/Tempo difference:/).textContent).toBe(before);
 	expect(
 		screen
 			.getAllByRole("button", { name: "Play" })
@@ -94,13 +118,32 @@ it("unlocks both audio engines when the user starts a session", () => {
 	for (const engine of engines) expect(engine.prepare).toHaveBeenCalledOnce();
 });
 
-it("bounds extreme MIDI jog offsets so playback cannot reach a zero or negative tempo", () => {
+it("bounds extreme MIDI jog nudges and ignores invalid values", () => {
 	render(<BeatmatchApp />);
 	fireEvent.click(screen.getByRole("button", { name: /Start Session/ }));
 	act(() => callbacks.onJogWheel("A", -10000));
 	expect(callbacks.getControlValue("[Channel1]", "jog")).toBe(-6);
+	expect(engines[0].nudge).toHaveBeenLastCalledWith(0.03);
 	act(() => callbacks.onJogWheel("A", Number.NaN));
 	expect(Number.isFinite(callbacks.getControlValue("[Channel1]", "jog"))).toBe(
 		true,
 	);
 });
+
+it.each([true, false])(
+	"applies the timing visibility preference (%s)",
+	(earTraining) => {
+		const { container } = render(<BeatmatchApp />);
+		const toggle = screen.getByRole<HTMLInputElement>("checkbox", {
+			name: "Hide timing indicators during practice",
+		});
+		expect(toggle.checked).toBe(true);
+		if (!earTraining) fireEvent.click(toggle);
+		engines[0].isPlaying = true;
+		engines[1].isPlaying = true;
+		fireEvent.click(screen.getByRole("button", { name: /Start Session/ }));
+		expect(container.querySelectorAll(".ring-primary-glow")).toHaveLength(
+			earTraining ? 0 : 2,
+		);
+	},
+);

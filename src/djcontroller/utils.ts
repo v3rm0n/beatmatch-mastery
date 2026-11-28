@@ -37,6 +37,7 @@ export function xmlChildrenToObject(xml: { children: XmlNode[] } | XmlNode[]): {
  * @param args Values to provide that will be in scope during execution
  * @param jsSrc A piece of JS source code
  * @param returnVarName The variable name to return
+ * @param globalScope Receiver used by libraries that export through top-level this
  * @returns An object holding variables and functions bound at the top level
  */
 export function evalScript(
@@ -44,6 +45,7 @@ export function evalScript(
 	args: object = {},
 	returnVarName?: string,
 	localNames: string[] = [],
+	globalScope?: object,
 ): object {
 	const argNames = Object.keys(args);
 	const locals = [...new Set(localNames)].filter(
@@ -56,10 +58,10 @@ export function evalScript(
 		...locals,
 		`{\n${jsSrc}; return ${returnVarName ?? "undefined"};\n}`,
 	);
-	return script(
+	return script.apply(globalScope, [
 		...argNames.map((a) => args[a]),
 		...locals.map(() => undefined),
-	);
+	]);
 }
 
 /**

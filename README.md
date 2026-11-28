@@ -1,6 +1,10 @@
 # Beatmatch mastery
 
-Webapp for practicing beatmatching. Works best with a MIDI controller, but can be used without.
+Practice matching the speed and timing of two drum loops with on-screen controls or a MIDI controller.
+
+1. Choose a pattern and start a session. Timing indicators are hidden by default for ear training.
+2. Play both decks. Adjust their tempo, then nudge either deck earlier or later to line up the beats.
+3. Score while both decks are playing to reveal the hidden tempo, the BPM difference, and the beat alignment error in milliseconds.
 
 ## Development
 
@@ -11,7 +15,7 @@ npm ci
 npm run dev
 ```
 
-The first dev/build run downloads Mixxx controller mappings, so it requires Git and network access. Later runs reuse `public/controllers`. The app runs at http://localhost:8080.
+The first dev/build run downloads controller mappings from the Mixxx revision pinned in `etc/mixxx_mappings.sh`. It requires Git and network access. Later runs reuse `public/controllers` until the pin changes. The app runs at http://localhost:8080.
 
 ```sh
 npm test            # Regression tests
@@ -23,7 +27,9 @@ npm run build      # Generate mappings, check types, and build production assets
 
 The UI targets Safari 16.4+, Chrome 111+, and Firefox 128+ with [Tailwind CSS 4](https://tailwindcss.com/docs/upgrade-guide#browser-requirements).
 
-MIDI access needs browser permission and a secure context (HTTPS or localhost). On-screen controls work without a controller. The mapping adapter implements a subset of Mixxx's scripting API; complex controller scripts may need additional support. Mapping failures appear in the MIDI panel.
+MIDI access needs browser permission and a secure context (HTTPS or localhost). The mapping picker includes presets that pass a browser-adapter initialization check with simulated MIDI output. Individual controls and hardware behavior vary because the adapter implements a subset of Mixxx's scripting API. Mapping errors appear in the MIDI panel.
+
+Run `npm run setup:controllers` before `npm test` to include the bundled mapping tests. Run both when changing the Mixxx revision.
 
 ## Thanks to
 

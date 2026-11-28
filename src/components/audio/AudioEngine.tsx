@@ -123,6 +123,7 @@ export class AudioEngine {
 	private playbackVersion = 0;
 	private scheduledBeats: { beat: number; time: number }[] = [];
 	private audibleBeat = 0;
+	private audibleStepTime: number | undefined;
 	private instruments: Record<"kick" | "snare" | "hat" | "clap", Instrument>;
 
 	constructor() {
@@ -190,6 +191,37 @@ export class AudioEngine {
 		if (Number.isFinite(volume)) {
 			this.output.gain.value = Math.max(0, Math.min(1, volume));
 		}
+	}
+
+	nudge(seconds: number) {
+		if (!this.playing || !Number.isFinite(seconds)) return;
+		const lastStep =
+			this.scheduledBeats[this.scheduledBeats.length - 1]?.time ??
+			this.audibleStepTime;
+		if (lastStep === undefined) return;
+		const step = 15 / this.tempo;
+		const earliest = Math.max(
+			this.audioContext.currentTime,
+			lastStep + step / 2,
+		);
+		const latest = Math.max(earliest, lastStep + step * 1.5);
+		this.nextNoteTime = Math.min(
+			latest,
+			Math.max(earliest, this.nextNoteTime + seconds),
+		);
+	}
+
+	// Fraction of a quarter note elapsed on the audible beat grid.
+	getBeatPhase(): number | undefined {
+		if (!this.playing || this.audioContext.state !== "running") return;
+		const now = this.audioContext.currentTime;
+		this.getCurrentBeat();
+		if (this.audibleStepTime === undefined) return;
+		const next = this.scheduledBeats[0]?.time ?? this.nextNoteTime;
+		if (next <= now) return;
+		const progress =
+			(now - this.audibleStepTime) / (next - this.audibleStepTime);
+		return ((this.audibleBeat % 4) + progress) / 4;
 	}
 
 	private nextNote() {
@@ -270,6 +302,7 @@ export class AudioEngine {
 		this.timerWorker.postMessage("stop");
 		this.scheduledBeats = [];
 		this.audibleBeat = 0;
+		this.audibleStepTime = undefined;
 		// Disconnect queued notes and tails, including when immediately cueing again.
 		const volume = this.output.gain.value;
 		this.output.disconnect();
@@ -281,7 +314,9 @@ export class AudioEngine {
 
 	getCurrentBeat(): number {
 		while (this.scheduledBeats[0]?.time <= this.audioContext.currentTime) {
-			this.audibleBeat = this.scheduledBeats.shift().beat;
+			const step = this.scheduledBeats.shift();
+			this.audibleBeat = step.beat;
+			this.audibleStepTime = step.time;
 		}
 		return this.audibleBeat;
 	}
@@ -396,6 +431,11 @@ export const useAudioEngine = () => {
 		currentBeat,
 		start,
 		stop,
+		getBeatPhase: useCallback(() => audioEngineRef.current?.getBeatPhase(), []),
+		nudge: useCallback(
+			(seconds: number) => audioEngineRef.current?.nudge(seconds),
+			[],
+		),
 		setTempo: useCallback(
 			(tempo: number) => audioEngineRef.current?.setTempo(tempo),
 			[],

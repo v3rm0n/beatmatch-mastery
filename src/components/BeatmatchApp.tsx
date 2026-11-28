@@ -37,9 +37,8 @@ interface GameState {
 	selectedPattern: BeatPattern;
 	decks: Record<DeckId, DeckState>;
 	crossfaderPosition: number;
-	score: number | null;
-	startTime: number | null;
-	sessionDuration: number;
+	alignmentMs: number | null;
+	earTraining: boolean;
 	maxBpmVariation: number;
 }
 
@@ -51,9 +50,8 @@ const INITIAL_STATE: GameState = {
 		B: { tempo: 120, tempoOffset: 0, jogWheelOffset: 0, volume: 1 },
 	},
 	crossfaderPosition: 0.5,
-	score: null,
-	startTime: null,
-	sessionDuration: 0,
+	alignmentMs: null,
+	earTraining: true,
 	maxBpmVariation: 6,
 };
 
@@ -97,8 +95,8 @@ export const BeatmatchApp: React.FC = () => {
 	};
 
 	useEffect(() => {
-		decks.A.setTempo(deckA.tempo + deckA.tempoOffset + deckA.jogWheelOffset);
-		decks.B.setTempo(deckB.tempo + deckB.tempoOffset + deckB.jogWheelOffset);
+		decks.A.setTempo(deckA.tempo + deckA.tempoOffset);
+		decks.B.setTempo(deckB.tempo + deckB.tempoOffset);
 	}, [decks.A, decks.B, deckA, deckB]);
 
 	const startSession = () => {
@@ -137,8 +135,7 @@ export const BeatmatchApp: React.FC = () => {
 				A: { ...prev.decks.A, jogWheelOffset: 0 },
 				B: { ...prev.decks.B, tempo: randomTempo, jogWheelOffset: 0 },
 			},
-			startTime: Date.now(),
-			score: null,
+			alignmentMs: null,
 		}));
 
 		for (const deckId of DECK_IDS) {
@@ -159,25 +156,23 @@ export const BeatmatchApp: React.FC = () => {
 	};
 
 	const finishSession = () => {
+		const phaseA = decks.A.getBeatPhase();
+		const phaseB = decks.B.getBeatPhase();
+		if (phaseA === undefined || phaseB === undefined) {
+			toast({
+				title: "Play both decks before scoring",
+				description: "Keep both decks playing and try again.",
+			});
+			return;
+		}
+		const difference = Math.abs(phaseA - phaseB);
+		const alignmentMs =
+			(Math.min(difference, 1 - difference) * 60_000) /
+			(deckA.tempo + deckA.tempoOffset);
+
 		decks.A.stop();
 		decks.B.stop();
-
-		const accuracy = Math.max(0, 100 - tempoDifference * 2); // 2% penalty per BPM difference
-		const duration = gameState.startTime
-			? (Date.now() - gameState.startTime) / 1000
-			: 0;
-
-		setGameState((prev) => ({
-			...prev,
-			phase: "finished",
-			score: Math.round(accuracy),
-			sessionDuration: duration,
-		}));
-
-		toast({
-			title: "Session completed!",
-			description: `Your accuracy: ${Math.round(accuracy)}%`,
-		});
+		setGameState((prev) => ({ ...prev, phase: "finished", alignmentMs }));
 	};
 
 	const resetSession = () => {
@@ -185,7 +180,10 @@ export const BeatmatchApp: React.FC = () => {
 		decks.B.stop();
 		for (const deckId of DECK_IDS)
 			clearTimeout(jogWheelTimeouts.current[deckId]);
-		setGameState(INITIAL_STATE);
+		setGameState((prev) => ({
+			...INITIAL_STATE,
+			earTraining: prev.earTraining,
+		}));
 	};
 
 	const applyCrossfader = (
@@ -215,7 +213,7 @@ export const BeatmatchApp: React.FC = () => {
 						Beatmatch Trainer
 					</h1>
 					<p className="text-muted-foreground">
-						Practice beatmatching with your MIDI controller
+						Practice beatmatching with on-screen controls or a MIDI controller
 					</p>
 				</div>
 
@@ -272,6 +270,7 @@ export const BeatmatchApp: React.FC = () => {
 							{gameState.phase === "playing" && (
 								<Button
 									onClick={finishSession}
+									disabled={!decks.A.isPlaying || !decks.B.isPlaying}
 									variant="outline"
 									className="text-sm sm:text-base px-3 sm:px-4"
 									size="sm"
@@ -303,6 +302,17 @@ export const BeatmatchApp: React.FC = () => {
 					<Card className="p-4">
 						<div className="space-y-4">
 							<h3 className="font-semibold">Session Setup</h3>
+							<label className="flex items-center gap-2 text-sm">
+								<input
+									type="checkbox"
+									checked={gameState.earTraining}
+									onChange={(event) => {
+										const earTraining = event.target.checked;
+										setGameState((prev) => ({ ...prev, earTraining }));
+									}}
+								/>
+								Hide timing indicators during practice
+							</label>
 
 							<div className="grid md:grid-cols-3 gap-4">
 								<div className="space-y-2">
@@ -431,7 +441,7 @@ export const BeatmatchApp: React.FC = () => {
 				)}
 
 				{/* Results */}
-				{gameState.phase === "finished" && gameState.score !== null && (
+				{gameState.phase === "finished" && gameState.alignmentMs !== null && (
 					<Card className="p-6 bg-gradient-deck">
 						<div className="text-center space-y-4">
 							<h3 className="text-2xl font-bold">Session Results</h3>
@@ -439,9 +449,11 @@ export const BeatmatchApp: React.FC = () => {
 							<div className="grid md:grid-cols-3 gap-4">
 								<div className="text-center">
 									<div className="text-3xl font-bold text-primary">
-										{gameState.score}%
+										{Math.round(gameState.alignmentMs)} ms
 									</div>
-									<div className="text-sm text-muted-foreground">Accuracy</div>
+									<div className="text-sm text-muted-foreground">
+										Beat alignment error
+									</div>
 								</div>
 
 								<div className="text-center">
@@ -469,7 +481,7 @@ export const BeatmatchApp: React.FC = () => {
 							</div>
 
 							<div className="text-sm text-muted-foreground">
-								Difference: {tempoDifference.toFixed(1)} BPM
+								Tempo difference: {tempoDifference.toFixed(2)} BPM
 							</div>
 						</div>
 					</Card>
@@ -494,14 +506,15 @@ export const BeatmatchApp: React.FC = () => {
 						if (gameState.phase === "playing") void decks[deckId].start();
 					}}
 					onJogWheel={(deckId, offset) => {
-						if (!Number.isFinite(offset)) return;
+						if (gameState.phase !== "playing" || !Number.isFinite(offset))
+							return;
 						clearTimeout(jogWheelTimeouts.current[deckId]);
-						updateDeck(deckId, {
-							jogWheelOffset: Math.max(
-								-gameState.maxBpmVariation,
-								Math.min(gameState.maxBpmVariation, offset),
-							),
-						});
+						const jogWheelOffset = Math.max(
+							-gameState.maxBpmVariation,
+							Math.min(gameState.maxBpmVariation, offset),
+						);
+						decks[deckId].nudge(-jogWheelOffset * 0.005);
+						updateDeck(deckId, { jogWheelOffset });
 						jogWheelTimeouts.current[deckId] = setTimeout(() => {
 							updateDeck(deckId, { jogWheelOffset: 0 });
 						}, 60);
@@ -536,6 +549,13 @@ export const BeatmatchApp: React.FC = () => {
 					}}
 				/>
 
+				{gameState.phase === "playing" && (
+					<p className="text-sm text-muted-foreground">
+						Play both decks, match their speed, then nudge the beats into
+						alignment. Keep both playing when you score.
+					</p>
+				)}
+
 				{/* DJ Decks */}
 				{gameState.selectedPattern && gameState.phase !== "setup" && (
 					<div className="grid lg:grid-cols-2 gap-6">
@@ -550,6 +570,10 @@ export const BeatmatchApp: React.FC = () => {
 								tempoOffset={gameState.decks[deckId].tempoOffset}
 								volume={gameState.decks[deckId].volume}
 								currentBeat={decks[deckId].currentBeat}
+								showTiming={
+									gameState.phase !== "playing" || !gameState.earTraining
+								}
+								onNudge={decks[deckId].nudge}
 								pattern={gameState.selectedPattern.pattern}
 								patternName={gameState.selectedPattern.name}
 								isHidden={deckId === "B" && gameState.phase === "playing"}

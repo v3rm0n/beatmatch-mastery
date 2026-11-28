@@ -10,9 +10,31 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseXml } from "@rgrove/parse-xml";
 
+// These presets require Mixxx APIs or settings unavailable in the browser adapter.
+const unavailableMappings = new Set([
+	"ArturiaKeyLab.midi.xml",
+	"Behringer BCR2000.midi.xml",
+	"Behringer DDM4000.midi.xml",
+	"DJ TechTools MIDI Fighter Spectra.midi.xml",
+	"DJ TechTools MIDI Fighter Twister.midi.xml",
+	"Hercules DJ Console 4-Mx.midi.xml",
+	"Hercules_DJControl_Inpulse_500.midi.xml",
+	"MVave-SMK-25-II.midi.xml",
+	"Numark NS4FX.midi.xml",
+	"Numark NS6II.midi.xml",
+	"Roland_DJ-505.midi.xml",
+	"Stanton SCS.3d Alternate.midi.xml",
+	"Stanton SCS.3m.midi.xml",
+	"Vestax VCI-300.midi.xml",
+	"Vestax VCI-400.midi.xml",
+	"Yaeltex MiniMixxx.midi.xml",
+]);
+
 export async function generateManifest(directory) {
 	const filenames = (await readdir(directory))
-		.filter((name) => name.endsWith(".midi.xml"))
+		.filter(
+			(name) => name.endsWith(".midi.xml") && !unavailableMappings.has(name),
+		)
 		.sort();
 	const manifest = await Promise.all(
 		filenames.map(async (filename) => {

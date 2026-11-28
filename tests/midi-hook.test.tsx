@@ -127,10 +127,12 @@ it("applies explicit script playback states without restarting an already playin
 				json: async () => [
 					{ filename: "mapping.xml", name: "Test", id: "test" },
 				],
-				text: async () =>
-					url.endsWith("device.js")
+				text: async () => {
+					if (url.endsWith("common-controller-scripts.js")) return "";
+					return url.endsWith("device.js")
 						? "var Device = { input: function(channel, control, value) { engine.setValue('[Channel1]', 'play', value > 0); } };"
-						: scriptXml,
+						: scriptXml;
+				},
 			}) as Response,
 	);
 	const { result } = renderHook(() => useMidiController(callback));

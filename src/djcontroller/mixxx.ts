@@ -114,8 +114,9 @@ function parseMappingInfo(xml: XmlElement): MappingInfo {
 	};
 }
 
-function parseBaseMapping(xml: XmlElement): BaseMapping {
+function parseBaseMapping(xml: XmlElement): BaseMapping | undefined {
 	const childs = xmlChildrenToObject(xml);
+	if (!childs.group || !childs.key || !childs.status) return;
 	return {
 		group: childs.group.text,
 		key: childs.key.text,
@@ -124,10 +125,12 @@ function parseBaseMapping(xml: XmlElement): BaseMapping {
 	};
 }
 
-function parseControlMapping(xml: XmlElement): ControlMapping {
+function parseControlMapping(xml: XmlElement): ControlMapping | undefined {
+	const mapping = parseBaseMapping(xml);
+	if (!mapping) return;
 	const childs = xmlChildrenToObject(xml);
 	return {
-		...parseBaseMapping(xml),
+		...mapping,
 		options:
 			childs.options?.children.flatMap((c) =>
 				isXmlElement(c) ? [c.name.toLowerCase()] : [],
@@ -135,10 +138,12 @@ function parseControlMapping(xml: XmlElement): ControlMapping {
 	};
 }
 
-function parseOutputMapping(xml: XmlElement): OutputMapping {
+function parseOutputMapping(xml: XmlElement): OutputMapping | undefined {
+	const mapping = parseBaseMapping(xml);
+	if (!mapping) return;
 	const children = xmlChildrenToObject(xml);
 	return {
-		...parseBaseMapping(xml),
+		...mapping,
 		minimum: Number(children.minimum?.text ?? 0.5),
 		maximum: Number(children.maximum?.text ?? 1),
 		on: Number(children.on?.text ?? 127),
@@ -157,7 +162,10 @@ function parseScriptFile(xml: XmlElement): ScriptFile {
 function parseMidiMapping(xml: XmlDocument): MidiMapping {
 	const preset = xml.root;
 	const childs = isXmlElement(preset) ? xmlChildrenToObject(preset) : null;
-	if (!childs || preset.name !== "MixxxControllerPreset") {
+	if (
+		!childs ||
+		!["MixxxControllerPreset", "MixxxMIDIPreset"].includes(preset.name)
+	) {
 		throw new Error("Invalid Mixxx controller mapping");
 	}
 	const controller = childs.controller
@@ -172,11 +180,11 @@ function parseMidiMapping(xml: XmlDocument): MidiMapping {
 			) ?? [],
 		controls:
 			controller?.controls?.children.flatMap((c) =>
-				isXmlElement(c) ? [parseControlMapping(c)] : [],
+				isXmlElement(c) ? (parseControlMapping(c) ?? []) : [],
 			) ?? [],
 		outputs:
 			controller?.outputs?.children.flatMap((c) =>
-				isXmlElement(c) ? [parseOutputMapping(c)] : [],
+				isXmlElement(c) ? (parseOutputMapping(c) ?? []) : [],
 			) ?? [],
 	};
 }
@@ -512,6 +520,7 @@ export class MixxxControllerMapping implements ControllerMapping {
 		xmlMappingSrc: string,
 		midi: Midi,
 		scriptSrcLoader: (fileName: string) => Promise<string>,
+		includeCommonScripts = false,
 	): Promise<MixxxControllerMapping> {
 		// Mixxx presets can declare literal MIDI constants in an internal DTD.
 		const entities = new Map(
@@ -527,8 +536,25 @@ export class MixxxControllerMapping implements ControllerMapping {
 		const midiMapping = parseMidiMapping(xmlMapping);
 		const sharedActions: Action[] = [];
 		const engine = new InScriptEngineProxy(sharedActions);
+		const commonScript = "common-controller-scripts.js";
+		const files = midiMapping.scriptFiles.map((file) => file.fileName);
+		if (includeCommonScripts && files.length && !files.includes(commonScript))
+			files.unshift(commonScript);
 		const sources = await Promise.all(
-			midiMapping.scriptFiles.map((file) => scriptSrcLoader(file.fileName)),
+			files.map(async (filename) => {
+				const source = await scriptSrcLoader(filename);
+				// These libraries export globals in Mixxx. Keep the exports local to this mapping.
+				switch (filename) {
+					case "lodash.mixxx.js":
+						return `${source}\n;var _ = global._;`;
+					case "midi-components-0.0.js":
+						return `${source}\n;var components = global.components;`;
+					case "Behringer-Extension-scripts.js":
+						return `${source}\n;var behringer = global.behringer;`;
+					default:
+						return source;
+				}
+			}),
 		);
 		const prefixes = [
 			...new Set(
@@ -553,17 +579,24 @@ export class MixxxControllerMapping implements ControllerMapping {
 		};
 		// Shared libraries and controller namespaces must live in the same scope.
 		let scriptContext: object;
+		const scriptEngine = new Proxy(engine, engineProxyHandler);
+		const globalScope = Object.assign(Object.create(globalThis), {
+			engine: scriptEngine,
+			midi: scriptMidi,
+		});
 		try {
 			scriptContext = evalScript(
 				sources.join("\n;\n"),
 				{
-					engine: new Proxy(engine, engineProxyHandler),
+					engine: scriptEngine,
 					script: new InScriptScriptProxy(),
 					midi: scriptMidi,
 					print: console.log,
+					global: globalScope,
 				},
 				`{${prefixes.map((prefix) => `${JSON.stringify(prefix)}: ${prefix}`).join(",")}}`,
 				prefixes.map((prefix) => prefix.split(".")[0]),
+				globalScope,
 			);
 		} catch (error) {
 			engine.dispose();

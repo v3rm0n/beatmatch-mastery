@@ -88,6 +88,24 @@ describe("audio lifecycle and scheduling", () => {
 		context.currentTime = 0.13;
 		expect(engine.getCurrentBeat()).toBe(1);
 	});
+	it("nudges future notes and tracks the resulting audible beat phase", async () => {
+		const engine = new AudioEngine();
+		engine.setPattern(["kick", "kick", "kick", "kick"]);
+		await engine.start();
+		expect(engine.getBeatPhase()).toBe(0);
+		engine.nudge(0.02);
+		context.currentTime = 0.05;
+		worker.onmessage();
+		expect(trigger).toHaveBeenLastCalledWith(0.145);
+		context.currentTime = 0.145;
+		expect(engine.getBeatPhase()).toBeCloseTo(0.25);
+		engine.nudge(-0.02);
+		context.currentTime = 0.16;
+		worker.onmessage();
+		expect(trigger).toHaveBeenLastCalledWith(0.25);
+		engine.stop();
+		expect(engine.getBeatPhase()).toBeUndefined();
+	});
 	it("cancels a start that is awaiting permission when stopped", async () => {
 		let resume: () => void;
 		context.state = "suspended";

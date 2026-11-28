@@ -136,6 +136,7 @@ export const useMidiController = (callbacks: MidiControllerCallbacks) => {
 					await loadText(record.filename),
 					new DeviceMidi(device, () => selectedDeviceRef.current),
 					loadText,
+					true,
 				);
 				if (version !== loadVersion.current) {
 					mapping.dispose();

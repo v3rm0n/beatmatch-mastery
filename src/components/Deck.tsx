@@ -19,6 +19,8 @@ interface DeckProps {
 	tempoOffset: number;
 	volume: number;
 	currentBeat: number;
+	showTiming: boolean;
+	onNudge: (seconds: number) => void;
 	pattern: Beat[];
 	patternName: string;
 	isHidden?: boolean;
@@ -39,6 +41,8 @@ export const Deck: React.FC<DeckProps> = ({
 	tempoOffset,
 	volume,
 	currentBeat,
+	showTiming,
+	onNudge,
 	pattern,
 	patternName,
 	isHidden = false,
@@ -108,7 +112,8 @@ export const Deck: React.FC<DeckProps> = ({
 									beat
 										? "bg-beat-active border-beat-active"
 										: "bg-beat-inactive border-beat-inactive",
-									isPlaying &&
+									showTiming &&
+										isPlaying &&
 										currentBeat === index &&
 										"ring-2 ring-primary-glow scale-110",
 								)}
@@ -142,6 +147,27 @@ export const Deck: React.FC<DeckProps> = ({
 							<Play className="w-5 h-5 mr-2" />
 						)}
 						{isPlaying ? "Stop" : "Play"}
+					</Button>
+				</div>
+
+				<div className="flex flex-wrap justify-center gap-2">
+					<Button
+						type="button"
+						variant="outline"
+						disabled={disabled || !isPlaying}
+						aria-label={`Nudge Deck ${deckId} earlier`}
+						onClick={() => onNudge(-0.02)}
+					>
+						Nudge earlier
+					</Button>
+					<Button
+						type="button"
+						variant="outline"
+						disabled={disabled || !isPlaying}
+						aria-label={`Nudge Deck ${deckId} later`}
+						onClick={() => onNudge(0.02)}
+					>
+						Nudge later
 					</Button>
 				</div>
 

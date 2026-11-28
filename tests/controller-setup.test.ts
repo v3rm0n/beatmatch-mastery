@@ -34,7 +34,7 @@ it("recovers after a failed asset copy without publishing an incomplete controll
 		await writeFile(
 			path.join(fixture, "bin", "git"),
 			`#!/bin/bash
-if [ "$1" = "clone" ]; then
+if [ "$1" = "init" ]; then
     fixture_target="\${@: -1}"
     mkdir -p "$fixture_target/res/controllers"
     echo '<MixxxControllerPreset><info><name>Fixture</name></info><controller id="fixture"/></MixxxControllerPreset>' > "$fixture_target/res/controllers/Fixture.midi.xml"
